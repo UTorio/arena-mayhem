@@ -1,23 +1,27 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { ClientOnly, createFileRoute } from "@tanstack/react-router";
+import { lazy, Suspense } from "react";
 
-// The home route ships no og:image, so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
+const GameApp = lazy(() => import("@/components/GameApp"));
+
 export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "HackMatch — P2P FFA shooter with cheats" },
+      { name: "description", content: "Peer-to-peer free-for-all shooter where aimbot, wallhack and spinbot are part of the loadout." },
+      { property: "og:title", content: "HackMatch — P2P FFA shooter with cheats" },
+      { property: "og:description", content: "Peer-to-peer free-for-all shooter where every cheat is allowed." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
 function Index() {
+  const fallback = <div className="min-h-screen bg-background" />;
   return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
+    <ClientOnly fallback={fallback}>
+      <Suspense fallback={fallback}><GameApp /></Suspense>
+    </ClientOnly>
   );
 }
