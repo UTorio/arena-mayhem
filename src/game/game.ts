@@ -531,7 +531,17 @@ export class Game {
     this.raf = requestAnimationFrame(this.loop);
   };
 
+  /** Stop rendering and remove the canvases, without leaving the lobby (safe to call twice). */
+  detach() {
+    cancelAnimationFrame(this.raf);
+    window.removeEventListener("resize", this.resize);
+    this.renderer?.dispose();
+    this.renderer?.domElement.remove(); this.overlay?.remove();
+    this.renderer = null; this.overlay = null; this.last = 0;
+  }
+
   run(el: HTMLElement) {
+    this.detach();
     this.el = el;
     const r = new THREE.WebGLRenderer({ antialias: true });
     r.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
@@ -559,12 +569,9 @@ export class Game {
   }
 
   destroy() {
-    cancelAnimationFrame(this.raf);
-    window.removeEventListener("resize", this.resize);
+    this.detach();
     this.send({ t: "leave", id: this.me.id });
     this.peer?.destroy();
-    this.renderer?.dispose();
-    this.renderer?.domElement.remove(); this.overlay?.remove();
   }
 }
 

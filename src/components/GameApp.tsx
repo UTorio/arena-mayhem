@@ -96,7 +96,7 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
     window.addEventListener("mousemove", mm); window.addEventListener("mousedown", md); window.addEventListener("mouseup", mu); window.addEventListener("blur", blur);
     const iv = setInterval(() => setSnap(game.snapshot()), 150);
     return () => {
-      clearInterval(iv); cancelAnimationFrame(game.raf);
+      clearInterval(iv); game.detach();
       window.removeEventListener("keydown", kd); window.removeEventListener("keyup", ku); window.removeEventListener("contextmenu", cm);
       window.removeEventListener("mousemove", mm); window.removeEventListener("mousedown", md); window.removeEventListener("mouseup", mu); window.removeEventListener("blur", blur);
     };
