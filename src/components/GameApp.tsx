@@ -58,14 +58,14 @@ export default function GameApp() {
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
         </div>
-        <p className="mt-4 text-xs text-muted-foreground">WASD move · Mouse aim · Click shoot · R reload · Tab scoreboard</p>
+        <p className="mt-4 text-xs text-muted-foreground">WASD move · Space jump · Mouse look · Left click shoot · Right click aim down sights · R reload · Tab scoreboard</p>
       </div>
     </main>
   );
 }
 
 function Arena({ game, code, error, onLeave }: { game: Game; code: string; error: string; onLeave: () => void }) {
-  const cvRef = useRef<HTMLCanvasElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const [snap, setSnap] = useState<UiSnapshot>(() => game.snapshot());
   const [weapon, setWeapon] = useState<WeaponId>("pistol");
   const [cheats, setCheats] = useState<CheatId[]>(["esp"]);
@@ -73,25 +73,31 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    const cv = cvRef.current; if (!cv) return;
-    const resize = () => { cv.width = window.innerWidth; cv.height = window.innerHeight; };
-    resize(); game.run(cv);
+    const el = boxRef.current; if (!el) return;
+    game.run(el);
     const kd = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement) return;
       if (e.key === "Tab") { e.preventDefault(); setBoard(true); }
+      if (e.key === " ") e.preventDefault();
       game.keys.add(e.key.toLowerCase());
     };
     const ku = (e: KeyboardEvent) => { if (e.key === "Tab") setBoard(false); game.keys.delete(e.key.toLowerCase()); };
-    const mm = (e: MouseEvent) => { game.mouse.x = e.clientX; game.mouse.y = e.clientY; };
-    const md = (e: MouseEvent) => { if (e.target === cv) game.mouse.down = true; };
-    const mu = () => { game.mouse.down = false; };
-    const blur = () => { game.keys.clear(); game.mouse.down = false; };
-    window.addEventListener("resize", resize); window.addEventListener("keydown", kd); window.addEventListener("keyup", ku);
+    const mm = (e: MouseEvent) => game.look(e.movementX, e.movementY);
+    const md = (e: MouseEvent) => {
+      if (!game.me.alive || !el.contains(e.target as Node)) return;
+      if (document.pointerLockElement !== el) { el.requestPointerLock(); return; }
+      if (e.button === 0) game.fireDown = true;
+      if (e.button === 2) game.adsDown = true;
+    };
+    const mu = (e: MouseEvent) => { if (e.button === 0) game.fireDown = false; if (e.button === 2) game.adsDown = false; };
+    const cm = (e: MouseEvent) => e.preventDefault();
+    const blur = () => { game.keys.clear(); game.fireDown = false; game.adsDown = false; };
+    window.addEventListener("keydown", kd); window.addEventListener("keyup", ku); window.addEventListener("contextmenu", cm);
     window.addEventListener("mousemove", mm); window.addEventListener("mousedown", md); window.addEventListener("mouseup", mu); window.addEventListener("blur", blur);
     const iv = setInterval(() => setSnap(game.snapshot()), 150);
     return () => {
       clearInterval(iv); cancelAnimationFrame(game.raf);
-      window.removeEventListener("resize", resize); window.removeEventListener("keydown", kd); window.removeEventListener("keyup", ku);
+      window.removeEventListener("keydown", kd); window.removeEventListener("keyup", ku); window.removeEventListener("contextmenu", cm);
       window.removeEventListener("mousemove", mm); window.removeEventListener("mousedown", md); window.removeEventListener("mouseup", mu); window.removeEventListener("blur", blur);
     };
   }, [game]);
@@ -102,7 +108,10 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
 
   return (
     <div className="fixed inset-0 overflow-hidden bg-background text-foreground select-none">
-      <canvas ref={cvRef} className={`block ${snap.me.alive ? "cursor-none" : ""}`} />
+      <div ref={boxRef} className="absolute inset-0" />
+      {snap.me.alive && !snap.locked && (
+        <div className="pointer-events-none absolute inset-x-0 top-1/3 text-center font-display text-2xl font-bold drop-shadow">Click to look around</div>
+      )}
       <div className="pointer-events-none absolute left-4 top-4 space-y-1 font-mono text-xs">
         <div className="pointer-events-auto flex items-center gap-2">
           <span className="rounded bg-card/80 px-2 py-1">LOBBY <b className="text-primary">{code}</b></span>
