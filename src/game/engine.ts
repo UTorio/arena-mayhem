@@ -63,7 +63,7 @@ export function spinbotYaw(nowMs: number): number {
 }
 
 export type CheatId =
-  | "aimbot" | "triggerbot" | "wallhack" | "esp" | "spinbot" | "speedhack" | "bhop"
+  | "aimbot" | "triggerbot" | "wallhack" | "esp" | "spinbot" | "speedhack" | "bhop" | "airjump"
   | "rapidfire" | "infammo" | "godmode" | "noclip" | "magicbullets" | "radar" | "nospread";
 export const CHEATS: { id: CheatId; name: string; desc: string }[] = [
   { id: "aimbot", name: "Aimbot", desc: "Locks your aim onto the closest enemy's head" },

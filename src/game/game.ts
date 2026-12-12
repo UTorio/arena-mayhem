@@ -41,7 +41,7 @@ export class Game {
   remotes = new Map<string, Remote>();
   bots: Bot[] = [];
   keys = new Set<string>();
-  fireDown = false; adsDown = false;
+  fireDown = false; fireQueued = false; jumpQueued = false; adsDown = false;
   ads = 0; bloom = 0; spread = 0;
   ammo = 12; reloadT = 0; cool = 0; deadAt = 0; hitT = 0; hurtT = 0; headHit = false; flashT = 0;
   feed: { text: string; t: number }[] = [];

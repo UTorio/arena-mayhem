@@ -78,7 +78,7 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
     const kd = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement) return;
       if (e.key === "Tab") { e.preventDefault(); setBoard(true); }
-      if (e.key === " ") e.preventDefault();
+      if (e.key === " ") { e.preventDefault(); if (!e.repeat) game.pressJump(); }
       game.keys.add(e.key.toLowerCase());
     };
     const ku = (e: KeyboardEvent) => { if (e.key === "Tab") setBoard(false); game.keys.delete(e.key.toLowerCase()); };
