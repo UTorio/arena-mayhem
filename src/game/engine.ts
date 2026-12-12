@@ -33,19 +33,19 @@ export const BOXES: Box[] = [
 export type WeaponId = "pistol" | "smg" | "shotgun" | "sniper" | "minigun" | "railgun";
 export type Weapon = {
   id: WeaponId; name: string; desc: string; dmg: number; rate: number; pellets: number; range: number;
-  mag: number; reload: number; speed: number;
+  mag: number; reload: number; speed: number; semiAuto: boolean;
   /** spread in radians: hip base, added per shot, cap, recovery per second, from moving at full speed, from being airborne */
   base: number; bloom: number; max: number; recover: number; move: number; air: number;
   adsMul: number; zoom: number; kick: number; len: number;
 };
 const w = (o: Weapon) => o;
 export const WEAPONS: Record<WeaponId, Weapon> = {
-  pistol: w({ id: "pistol", name: "Pistol", desc: "Reliable sidearm", dmg: 26, rate: 4, pellets: 1, range: 80, mag: 12, reload: 1.1, speed: 1, base: 0.012, bloom: 0.014, max: 0.08, recover: 0.12, move: 0.03, air: 0.07, adsMul: 0.45, zoom: 1.3, kick: 0.012, len: 0.25 }),
-  smg: w({ id: "smg", name: "SMG", desc: "Spray and pray", dmg: 15, rate: 12, pellets: 1, range: 60, mag: 35, reload: 1.6, speed: 1, base: 0.02, bloom: 0.007, max: 0.1, recover: 0.15, move: 0.025, air: 0.07, adsMul: 0.5, zoom: 1.25, kick: 0.006, len: 0.4 }),
-  shotgun: w({ id: "shotgun", name: "Shotgun", desc: "Close-range delete", dmg: 12, rate: 1.2, pellets: 9, range: 30, mag: 6, reload: 2.2, speed: 0.95, base: 0.07, bloom: 0.02, max: 0.15, recover: 0.1, move: 0.02, air: 0.06, adsMul: 0.7, zoom: 1.15, kick: 0.05, len: 0.55 }),
-  sniper: w({ id: "sniper", name: "Sniper", desc: "Scope in or miss", dmg: 95, rate: 0.8, pellets: 1, range: 200, mag: 5, reload: 2.5, speed: 0.85, base: 0.05, bloom: 0.05, max: 0.16, recover: 0.1, move: 0.08, air: 0.15, adsMul: 0.02, zoom: 4, kick: 0.05, len: 0.8 }),
-  minigun: w({ id: "minigun", name: "Minigun", desc: "Endless lead, slow feet", dmg: 9, rate: 22, pellets: 1, range: 60, mag: 150, reload: 3.5, speed: 0.75, base: 0.03, bloom: 0.004, max: 0.11, recover: 0.08, move: 0.03, air: 0.06, adsMul: 0.6, zoom: 1.2, kick: 0.004, len: 0.6 }),
-  railgun: w({ id: "railgun", name: "Railgun", desc: "Pierces every wall", dmg: 70, rate: 1, pellets: 1, range: 200, mag: 4, reload: 2, speed: 0.9, base: 0.01, bloom: 0.03, max: 0.07, recover: 0.1, move: 0.03, air: 0.06, adsMul: 0.1, zoom: 2.5, kick: 0.03, len: 0.7 }),
+  pistol: w({ id: "pistol", name: "Pistol", desc: "Semi-auto sidearm", dmg: 26, rate: 4, pellets: 1, range: 80, mag: 12, reload: 1.1, speed: 1, semiAuto: true, base: 0.012, bloom: 0.014, max: 0.08, recover: 0.12, move: 0.03, air: 0.07, adsMul: 0.45, zoom: 1.3, kick: 0.012, len: 0.25 }),
+  smg: w({ id: "smg", name: "SMG", desc: "Spray and pray", dmg: 15, rate: 12, pellets: 1, range: 60, mag: 35, reload: 1.6, speed: 1, semiAuto: false, base: 0.02, bloom: 0.007, max: 0.1, recover: 0.15, move: 0.025, air: 0.07, adsMul: 0.5, zoom: 1.25, kick: 0.006, len: 0.4 }),
+  shotgun: w({ id: "shotgun", name: "Shotgun", desc: "Close-range delete", dmg: 12, rate: 1.2, pellets: 9, range: 30, mag: 6, reload: 2.2, speed: 0.95, semiAuto: false, base: 0.07, bloom: 0.02, max: 0.15, recover: 0.1, move: 0.02, air: 0.06, adsMul: 0.7, zoom: 1.15, kick: 0.05, len: 0.55 }),
+  sniper: w({ id: "sniper", name: "Sniper", desc: "Scope in or miss", dmg: 95, rate: 0.8, pellets: 1, range: 200, mag: 5, reload: 2.5, speed: 0.85, semiAuto: false, base: 0.05, bloom: 0.05, max: 0.16, recover: 0.1, move: 0.08, air: 0.15, adsMul: 0.02, zoom: 4, kick: 0.05, len: 0.8 }),
+  minigun: w({ id: "minigun", name: "Minigun", desc: "Endless lead, slow feet", dmg: 9, rate: 22, pellets: 1, range: 60, mag: 150, reload: 3.5, speed: 0.75, semiAuto: false, base: 0.03, bloom: 0.004, max: 0.11, recover: 0.08, move: 0.03, air: 0.06, adsMul: 0.6, zoom: 1.2, kick: 0.004, len: 0.6 }),
+  railgun: w({ id: "railgun", name: "Railgun", desc: "Pierces every wall", dmg: 70, rate: 1, pellets: 1, range: 200, mag: 4, reload: 2, speed: 0.9, semiAuto: false, base: 0.01, bloom: 0.03, max: 0.07, recover: 0.1, move: 0.03, air: 0.06, adsMul: 0.1, zoom: 2.5, kick: 0.03, len: 0.7 }),
 };
 
 /** Current spread cone half-angle: base (reduced when aiming down sights) plus shot bloom, movement and airborne penalties, capped at the weapon max. */

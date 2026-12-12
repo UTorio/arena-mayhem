@@ -20,7 +20,7 @@ function gameWithBot(cheats: CheatId[] = ["spinbot", "nospread"]) {
 describe("Spinbot", () => {
   it("rotates bullets and the avatar without rotating the player's own aim", () => {
     const { game, bot } = gameWithBot();
-    game.fireDown = true;
+    game.setFire(true);
 
     game.update(1 / 60, FACE_BACKWARD_MS);
 
