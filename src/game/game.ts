@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import {
   BOXES, CHEATS, COLORS, EYE, GRAVITY, JUMP_V, MAP_D, MAP_W, PH, PR, RUN_SPEED, WEAPONS,
-  type CheatId, type V3, type WeaponId, collide, computeSpread, floorAt, lineOfSight, randomSpawn, rayPlayer, rayWorld,
+  type CheatId, type V3, type WeaponId, collide, computeSpread, floorAt, lineOfSight, randomSpawn, rayPlayer, rayWorld, spinbotYaw,
 } from "./engine";
 import type { DataConnection, Peer as PeerT } from "peerjs";
 
@@ -316,7 +316,7 @@ export class Game {
       const fl = this.has("noclip") ? 0 : floorAt(me.x, me.z, me.y);
       if (me.y <= fl) { me.y = fl; this.vel.y = 0; this.grounded = true; } else this.grounded = false;
 
-      // cheats that steer aim
+      // Spinbot rotates bullets and the avatar only; camera and WASD keep using the player's own aim.
       const magic = this.has("magicbullets") || W.id === "railgun";
       const eye = this.eye(me);
       if (this.has("aimbot")) {
@@ -331,7 +331,9 @@ export class Game {
           this.aimYaw = Math.atan2(-dx, -dz); this.aimPitch = Math.atan2(dy, Math.hypot(dx, dz));
         }
       }
-      const fwd = { x: -Math.sin(this.aimYaw) * Math.cos(this.aimPitch), y: Math.sin(this.aimPitch), z: -Math.cos(this.aimYaw) * Math.cos(this.aimPitch) };
+      const shotYaw = this.has("spinbot") ? spinbotYaw(now) : this.aimYaw;
+      const shotPitch = this.aimPitch;
+      const fwd = { x: -Math.sin(shotYaw) * Math.cos(shotPitch), y: Math.sin(shotPitch), z: -Math.cos(shotYaw) * Math.cos(shotPitch) };
       let trig = false;
       if (this.has("triggerbot")) {
         const wallT = magic ? W.range : rayWorld(eye, fwd, W.range);
@@ -348,14 +350,13 @@ export class Game {
       if (this.keys.has("r") && this.reloadT <= 0 && this.ammo < W.mag && !this.has("infammo")) this.reloadT = W.reload;
       if ((this.fireDown || trig) && this.cool <= 0 && this.reloadT <= 0 && this.ammo > 0) {
         this.cool = 1 / (W.rate * (this.has("rapidfire") ? 3 : 1));
-        this.fire(me, this.aimYaw, this.aimPitch, this.spread, this.has("magicbullets"));
+        this.fire(me, shotYaw, shotPitch, this.spread, this.has("magicbullets"));
         this.bloom = Math.min(W.max, this.bloom + W.bloom);
         if (!this.has("aimbot")) this.aimPitch = Math.min(1.5, this.aimPitch + W.kick * (1 - this.ads * 0.5));
         this.flashT = now;
         if (!this.has("infammo")) { this.ammo--; if (this.ammo <= 0) this.reloadT = W.reload; }
       }
-      me.pitch = this.aimPitch;
-      me.yaw = this.has("spinbot") ? now / 40 : this.aimYaw;
+      me.yaw = shotYaw; me.pitch = this.aimPitch;
     }
 
     // bots (host only)

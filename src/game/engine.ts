@@ -55,15 +55,22 @@ export function computeSpread(W: Weapon, o: { bloom: number; speedFrac: number; 
   return capped * (1 - o.ads * (1 - W.adsMul));
 }
 
+export const SPINBOT_SPIN_SPEED = 25; // radians per second, independent of camera and movement
+
+/** Rotating horizontal aim used for the avatar and bullets, never for the player's camera. */
+export function spinbotYaw(nowMs: number): number {
+  return ((nowMs / 1000) * SPINBOT_SPIN_SPEED) % (Math.PI * 2);
+}
+
 export type CheatId =
   | "aimbot" | "triggerbot" | "wallhack" | "esp" | "spinbot" | "speedhack" | "bhop"
   | "rapidfire" | "infammo" | "godmode" | "noclip" | "magicbullets" | "radar" | "nospread";
 export const CHEATS: { id: CheatId; name: string; desc: string }[] = [
   { id: "aimbot", name: "Aimbot", desc: "Locks your aim onto the closest enemy's head" },
-  { id: "triggerbot", name: "Triggerbot", desc: "Fires when your crosshair is on someone" },
+  { id: "triggerbot", name: "Triggerbot", desc: "Fires when your aim or Spinbot's rotating aim crosses someone" },
   { id: "wallhack", name: "Wallhack", desc: "See enemies through walls" },
   { id: "esp", name: "ESP", desc: "Boxes, health, distance and snaplines" },
-  { id: "spinbot", name: "Spinbot", desc: "Your body spins wildly for everyone else" },
+  { id: "spinbot", name: "Spinbot", desc: "Spins your body and bullets without moving your camera" },
   { id: "speedhack", name: "Speedhack", desc: "Move twice as fast" },
   { id: "bhop", name: "Super jump", desc: "Jump twice as high" },
   { id: "rapidfire", name: "Rapid fire", desc: "Triple fire rate" },
