@@ -1,8 +1,12 @@
 // 3D arena world: units are meters. Boxes sit on the ground (y = 0) and rise to h.
 export type Box = { x: number; z: number; w: number; d: number; h: number; c: number };
 
-export const MAP_W = 60;
-export const MAP_D = 40;
+export type Rect = { x: number; z: number; w: number; d: number };
+/** A map as the game uses it: solid boxes, floor rectangles and a walkable test. null floors = whole rectangle. */
+export type CompiledMap = { w: number; d: number; boxes: Box[]; floors: Rect[]; spawns: { x: number; z: number }[] };
+
+export let MAP_W = 60;
+export let MAP_D = 40;
 export const PR = 0.4; // player radius
 export const PH = 1.8; // player height
 export const EYE = 1.6;
@@ -12,7 +16,7 @@ export const JUMP_V = 7;
 export const RUN_SPEED = 6;
 
 const W = 0x6b6f76, C = 0x8a6a45, T = 0x4f5a63;
-export const BOXES: Box[] = [
+const CLASSIC_BOXES: Box[] = [
   { x: -1, z: -1, w: MAP_W + 2, d: 1, h: 5, c: W },
   { x: -1, z: MAP_D, w: MAP_W + 2, d: 1, h: 5, c: W },
   { x: -1, z: 0, w: 1, d: MAP_D, h: 5, c: W },
@@ -30,30 +34,19 @@ export const BOXES: Box[] = [
   { x: 18, z: 11, w: 1.5, d: 1.5, h: 1.1, c: C }, { x: 40, z: 27, w: 1.5, d: 1.5, h: 1.1, c: C },
 ];
 
-export type WeaponId = "pistol" | "smg" | "shotgun" | "sniper" | "minigun" | "railgun";
-export type Weapon = {
-  id: WeaponId; name: string; desc: string; dmg: number; rate: number; pellets: number; range: number;
-  mag: number; reload: number; speed: number; semiAuto: boolean;
-  /** spread in radians: hip base, added per shot, cap, recovery per second, from moving at full speed, from being airborne */
-  base: number; bloom: number; max: number; recover: number; move: number; air: number;
-  adsMul: number; zoom: number; kick: number; len: number;
-};
-const w = (o: Weapon) => o;
-export const WEAPONS: Record<WeaponId, Weapon> = {
-  pistol: w({ id: "pistol", name: "Pistol", desc: "Semi-auto sidearm", dmg: 26, rate: 4, pellets: 1, range: 80, mag: 12, reload: 1.1, speed: 1, semiAuto: true, base: 0.012, bloom: 0.014, max: 0.08, recover: 0.12, move: 0.03, air: 0.07, adsMul: 0.45, zoom: 1.3, kick: 0.012, len: 0.25 }),
-  smg: w({ id: "smg", name: "SMG", desc: "Spray and pray", dmg: 15, rate: 12, pellets: 1, range: 60, mag: 35, reload: 1.6, speed: 1, semiAuto: false, base: 0.02, bloom: 0.007, max: 0.1, recover: 0.15, move: 0.025, air: 0.07, adsMul: 0.5, zoom: 1.25, kick: 0.006, len: 0.4 }),
-  shotgun: w({ id: "shotgun", name: "Shotgun", desc: "Close-range delete", dmg: 12, rate: 1.2, pellets: 9, range: 30, mag: 6, reload: 2.2, speed: 0.95, semiAuto: false, base: 0.07, bloom: 0.02, max: 0.15, recover: 0.1, move: 0.02, air: 0.06, adsMul: 0.7, zoom: 1.15, kick: 0.05, len: 0.55 }),
-  sniper: w({ id: "sniper", name: "Sniper", desc: "Scope in or miss", dmg: 95, rate: 0.8, pellets: 1, range: 200, mag: 5, reload: 2.5, speed: 0.85, semiAuto: false, base: 0.05, bloom: 0.05, max: 0.16, recover: 0.1, move: 0.08, air: 0.15, adsMul: 0.02, zoom: 4, kick: 0.05, len: 0.8 }),
-  minigun: w({ id: "minigun", name: "Minigun", desc: "Endless lead, slow feet", dmg: 9, rate: 22, pellets: 1, range: 60, mag: 150, reload: 3.5, speed: 0.75, semiAuto: false, base: 0.03, bloom: 0.004, max: 0.11, recover: 0.08, move: 0.03, air: 0.06, adsMul: 0.6, zoom: 1.2, kick: 0.004, len: 0.6 }),
-  railgun: w({ id: "railgun", name: "Railgun", desc: "Pierces every wall", dmg: 70, rate: 1, pellets: 1, range: 200, mag: 4, reload: 2, speed: 0.9, semiAuto: false, base: 0.01, bloom: 0.03, max: 0.07, recover: 0.1, move: 0.03, air: 0.06, adsMul: 0.1, zoom: 2.5, kick: 0.03, len: 0.7 }),
-};
+export let BOXES: Box[] = CLASSIC_BOXES;
+/** Floor rectangles of a custom map; null on the classic map (floor everywhere). */
+export let FLOORS: Rect[] | null = null;
+let SPAWNS: { x: number; z: number }[] | null = null;
 
-/** Current spread cone half-angle: base (reduced when aiming down sights) plus shot bloom, movement and airborne penalties, capped at the weapon max. */
-export function computeSpread(W: Weapon, o: { bloom: number; speedFrac: number; airborne: boolean; ads: number }): number {
-  const raw = W.base + o.bloom + W.move * Math.min(1, o.speedFrac) + (o.airborne ? W.air : 0);
-  const capped = Math.min(W.max, raw);
-  return capped * (1 - o.ads * (1 - W.adsMul));
+/** Switch the active map (null = the built-in classic arena). */
+export function applyMap(m: CompiledMap | null) {
+  if (!m) { MAP_W = 60; MAP_D = 40; BOXES = CLASSIC_BOXES; FLOORS = null; SPAWNS = null; return; }
+  MAP_W = m.w; MAP_D = m.d; BOXES = m.boxes; FLOORS = m.floors; SPAWNS = m.spawns;
 }
+
+export { WEAPONS, computeSpread, getWeapon, damageAt, weaponSpeed } from "./weapons";
+export type { Weapon, WeaponId, WeaponSlot, Loadout } from "./weapons";
 
 export const SPINBOT_SPIN_SPEED = 25; // radians per second, independent of camera and movement
 
@@ -73,6 +66,7 @@ export const CHEATS: { id: CheatId; name: string; desc: string }[] = [
   { id: "spinbot", name: "Spinbot", desc: "Spins your body and bullets without moving your camera" },
   { id: "speedhack", name: "Speedhack", desc: "Move twice as fast" },
   { id: "bhop", name: "Super jump", desc: "Jump twice as high" },
+  { id: "airjump", name: "Infinite jumps", desc: "Press Space again to jump in mid-air, as many times as you like" },
   { id: "rapidfire", name: "Rapid fire", desc: "Triple fire rate" },
   { id: "infammo", name: "Infinite ammo", desc: "Never reload" },
   { id: "nospread", name: "No spread", desc: "Every bullet goes dead center" },
@@ -144,11 +138,13 @@ export function collide(x: number, z: number, y: number): { x: number; z: number
 
 export function randomSpawn(): { x: number; z: number } {
   for (let i = 0; i < 60; i++) {
-    const x = 2 + Math.random() * (MAP_W - 4), z = 2 + Math.random() * (MAP_D - 4);
+    let x: number, z: number;
+    if (SPAWNS && SPAWNS.length) { const c = SPAWNS[Math.floor(Math.random() * SPAWNS.length)]!; x = c.x; z = c.z; }
+    else { x = 2 + Math.random() * (MAP_W - 4); z = 2 + Math.random() * (MAP_D - 4); }
     const c = collide(x, z, 0);
     if (Math.abs(c.x - x) < 0.01 && Math.abs(c.z - z) < 0.01 && floorAt(x, z, 0) === 0) return { x, z };
   }
-  return { x: 3, z: 3 };
+  return SPAWNS?.[0] ?? { x: 3, z: 3 };
 }
 
 export const COLORS = ["#ff3b6b", "#33e1ff", "#a6ff3b", "#ffb020", "#c25cff", "#ff7a33", "#3bffb4", "#ffe633"];
