@@ -1,8 +1,11 @@
 import * as THREE from "three";
 import {
-  BOXES, CHEATS, COLORS, EYE, GRAVITY, JUMP_V, MAP_D, MAP_W, PH, PR, RUN_SPEED, WEAPONS,
-  type CheatId, type V3, type WeaponId, collide, computeSpread, floorAt, lineOfSight, randomSpawn, rayPlayer, rayWorld, spinbotYaw,
+  BOXES, CHEATS, COLORS, EYE, FLOORS, GRAVITY, JUMP_V, MAP_D, MAP_W, PH, PR, RUN_SPEED,
+  type CheatId, type V3, type WeaponId, type WeaponSlot, type Loadout,
+  applyMap, collide, computeSpread, damageAt, floorAt, getWeapon, lineOfSight, randomSpawn, rayPlayer, rayWorld, spinbotYaw, weaponSpeed,
 } from "./engine";
+import { DEFAULT_LOADOUT, SLOTS, validLoadout } from "./weapons";
+import { type MapDef, cleanMap, compileMap, sameMap } from "./maps";
 import type { DataConnection, Peer as PeerT } from "peerjs";
 
 export type PState = {
@@ -14,7 +17,9 @@ type Msg =
   | { t: "state"; s: PState }
   | { t: "shot"; a: V3; b: V3; c: string }
   | { t: "hit"; target: string; from: string; dmg: number; w: WeaponId }
-  | { t: "kill"; killer: string; victim: string; w: WeaponId; head: boolean }
+  | { t: "kill"; killer: string; victim: string; w: WeaponId; wn?: string; head: boolean }
+  | { t: "hello" }
+  | { t: "map"; m: MapDef | null }
   | { t: "leave"; id: string };
 type Bot = PState & { tx: number; tz: number; cool: number; respawn: number };
 type Avatar = { g: THREE.Group; mats: THREE.MeshStandardMaterial[] };
@@ -22,6 +27,7 @@ type Avatar = { g: THREE.Group; mats: THREE.MeshStandardMaterial[] };
 export type UiSnapshot = {
   me: PState; ammo: number; reloading: boolean; deadFor: number;
   players: PState[]; feed: { text: string; t: number }[]; peers: number; status: string; locked: boolean;
+  loadout: Loadout; slot: WeaponSlot;
 };
 
 const PREFIX = "ffa-cheatlobby-";
@@ -43,6 +49,9 @@ export class Game {
   keys = new Set<string>();
   fireDown = false; fireQueued = false; jumpQueued = false; adsDown = false;
   ads = 0; bloom = 0; spread = 0;
+  slot: WeaponSlot = "secondary"; loadout: Loadout = { ...DEFAULT_LOADOUT };
+  ammoBy: Record<WeaponSlot, number> = { primary: 0, secondary: 0, knife: 0 }; burstLeft = 0;
+  mapDef: MapDef | null = null; gotMap = false; helloTimer: ReturnType<typeof setInterval> | null = null;
   ammo = 12; reloadT = 0; cool = 0; deadAt = 0; hitT = 0; hurtT = 0; headHit = false; flashT = 0;
   feed: { text: string; t: number }[] = [];
   raf = 0; last = 0; sendT = 0;
@@ -58,6 +67,8 @@ export class Game {
   view = new THREE.Group();
   viewWeapon: WeaponId | null = null;
   flash: THREE.Mesh;
+  mapGroup = new THREE.Group();
+  laser: THREE.Mesh;
 
   constructor(name: string) {
     const id = Math.random().toString(36).slice(2, 10);
@@ -67,6 +78,8 @@ export class Game {
     };
     this.camera.rotation.order = "YXZ";
     this.flash = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffd27a }));
+    this.laser = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff2020 }));
+    this.laser.visible = false;
     this.buildWorld();
   }
 
@@ -76,29 +89,69 @@ export class Game {
     s.fog = new THREE.Fog(0xa9c4d6, 30, 110);
     s.add(new THREE.HemisphereLight(0xdfeeff, 0x4a3f33, 1.4));
     const sun = new THREE.DirectionalLight(0xfff1d6, 2.2); sun.position.set(20, 40, 10); s.add(sun);
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(MAP_W + 2, MAP_D + 2), new THREE.MeshStandardMaterial({ color: 0x9b917f, roughness: 1 }));
-    ground.rotation.x = -Math.PI / 2; ground.position.set(MAP_W / 2, 0, MAP_D / 2); s.add(ground);
-    const grid = new THREE.GridHelper(Math.max(MAP_W, MAP_D), Math.max(MAP_W, MAP_D) / 2, 0x7d7465, 0x8a8170);
-    grid.position.set(MAP_W / 2, 0.01, MAP_D / 2); s.add(grid);
+    s.add(this.mapGroup, this.laser);
+    this.buildMap();
+    this.camera.add(this.view); s.add(this.camera);
+  }
+
+  /** (Re)build the floor and walls of the active map. */
+  buildMap() {
+    const g = this.mapGroup;
+    for (const o of [...g.children]) {
+      g.remove(o);
+      o.traverse((c) => { const m = c as THREE.Mesh; m.geometry?.dispose(); const mat = m.material; if (mat) (Array.isArray(mat) ? mat : [mat]).forEach((x) => x.dispose()); });
+    }
+    const floorMat = new THREE.MeshStandardMaterial({ color: 0x9b917f, roughness: 1 });
+    if (!FLOORS) {
+      const ground = new THREE.Mesh(new THREE.PlaneGeometry(MAP_W + 2, MAP_D + 2), floorMat);
+      ground.rotation.x = -Math.PI / 2; ground.position.set(MAP_W / 2, 0, MAP_D / 2); g.add(ground);
+      const grid = new THREE.GridHelper(Math.max(MAP_W, MAP_D), Math.max(MAP_W, MAP_D) / 2, 0x7d7465, 0x8a8170);
+      grid.position.set(MAP_W / 2, 0.01, MAP_D / 2); g.add(grid);
+    } else {
+      for (const f of FLOORS) {
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(f.w, f.d), floorMat);
+        m.rotation.x = -Math.PI / 2; m.position.set(f.x + f.w / 2, 0, f.z + f.d / 2); g.add(m);
+        const e = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(f.w, f.d)), new THREE.LineBasicMaterial({ color: 0x8a8170 }));
+        e.rotation.x = -Math.PI / 2; e.position.set(f.x + f.w / 2, 0.01, f.z + f.d / 2); g.add(e);
+      }
+    }
     for (const b of BOXES) {
       const m = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), new THREE.MeshStandardMaterial({ color: b.c, roughness: 0.9 }));
-      m.position.set(b.x + b.w / 2, b.h / 2, b.z + b.d / 2); s.add(m);
+      m.position.set(b.x + b.w / 2, b.h / 2, b.z + b.d / 2); g.add(m);
       const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x2b2f35 }));
-      e.position.copy(m.position); s.add(e);
+      e.position.copy(m.position); g.add(e);
     }
-    this.camera.add(this.view); s.add(this.camera);
+  }
+
+  /** Play on a map (null = classic arena). Joiners get this from the host. */
+  setMap(def: MapDef | null) {
+    if (this.gotMap && sameMap(def, this.mapDef)) return;
+    this.mapDef = def; this.gotMap = true;
+    applyMap(def ? compileMap(def) : null);
+    this.buildMap();
+    // anyone already standing somewhere may now be inside a wall
+    if (this.me.alive) { const p = randomSpawn(); this.me.x = p.x; this.me.z = p.z; this.me.y = 0; }
+    for (const b of this.bots) { const p = randomSpawn(); b.x = p.x; b.z = p.z; b.tx = p.x; b.tz = p.z; }
   }
 
   buildViewmodel(wid: WeaponId) {
     this.view.clear();
-    const W = WEAPONS[wid];
+    const W = getWeapon(wid);
     const metal = new THREE.MeshStandardMaterial({ color: 0x2c2f33, metalness: 0.6, roughness: 0.4 });
     const accent = new THREE.MeshStandardMaterial({ color: new THREE.Color(this.me.color), roughness: 0.6 });
+    if (W.melee) {
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.05, W.len), new THREE.MeshStandardMaterial({ color: 0xcfd6dd, metalness: 0.8, roughness: 0.25 }));
+      blade.position.set(0, 0, -W.len / 2 - 0.05);
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.04, 0.13), accent); handle.position.set(0, -0.005, 0.02);
+      this.view.add(blade, handle);
+      this.viewWeapon = wid;
+      return;
+    }
     const body = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, W.len), metal); body.position.z = -W.len / 2;
     const grip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.14, 0.06), accent); grip.position.set(0, -0.09, -0.04); grip.rotation.x = 0.3;
     const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.2, 8), metal); barrel.rotation.x = Math.PI / 2; barrel.position.z = -W.len - 0.08;
     this.view.add(body, grip, barrel);
-    if (wid === "sniper" || wid === "railgun") {
+    if (W.aim === "scope") {
       const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.25, 12), metal); scope.rotation.x = Math.PI / 2; scope.position.set(0, 0.08, -0.3);
       this.view.add(scope);
     }
@@ -137,7 +190,12 @@ export class Game {
       } else {
         const c = peer.connect(PREFIX + this.code, { reliable: false, serialization: "json" });
         this.host = c;
-        c.on("open", () => { this.status = "Connected"; });
+        c.on("open", () => {
+          this.status = "Connected";
+          // ask for the host's map until it arrives (the data channel is unreliable)
+          this.helloTimer = setInterval(() => { if (this.gotMap) { this.stopHello(); return; } if (c.open) c.send({ t: "hello" }); }, 700);
+          c.send({ t: "hello" });
+        });
         c.on("data", (d) => this.handle(d as Msg, null));
         c.on("close", () => { this.status = "Host left the lobby"; this.onError("Host left the lobby"); });
       }
@@ -167,6 +225,8 @@ export class Game {
   }
 
   handle(m: Msg, from: DataConnection | null) {
+    if (m.t === "hello") { if (this.isHost && from?.open) from.send({ t: "map", m: this.mapDef }); return; }
+    if (m.t === "map") { if (!this.isHost) { const def = m.m === null ? null : cleanMap(m.m); if (m.m === null || def) { this.setMap(def); this.stopHello(); } } return; }
     if (this.isHost && from) for (const c of this.conns) if (c !== from && c.open) c.send(m);
     if (m.t === "state") {
       if (m.s.id === this.me.id) return;
@@ -175,7 +235,7 @@ export class Game {
       else this.remotes.set(m.s.id, { ...m.s, rx: m.s.x, ry: m.s.y, rz: m.s.z, seen: performance.now() });
     } else if (m.t === "shot") this.addTracer(m.a, m.b, m.c);
     else if (m.t === "hit") this.receiveHit(m.target, m.from, m.dmg, m.w, false);
-    else if (m.t === "kill") this.onKill(m.killer, m.victim, m.w, m.head);
+    else if (m.t === "kill") this.onKill(m.killer, m.victim, m.w, m.head, m.wn);
     else if (m.t === "leave") this.remotes.delete(m.id);
   }
 
@@ -184,10 +244,12 @@ export class Game {
     return this.bots.find((b) => b.id === id)?.name ?? this.remotes.get(id)?.name ?? "???";
   }
 
-  onKill(killer: string, victim: string, w: WeaponId, head: boolean) {
+  stopHello() { if (this.helloTimer) { clearInterval(this.helloTimer); this.helloTimer = null; } }
+
+  onKill(killer: string, victim: string, w: WeaponId, head: boolean, wn?: string) {
     if (killer === this.me.id) this.me.kills++;
     const b = this.bots.find((x) => x.id === killer); if (b) b.kills++;
-    this.feed.push({ text: `${this.nameOf(killer)} [${WEAPONS[w].name}${head ? " ✛HS" : ""}] ${this.nameOf(victim)}`, t: performance.now() });
+    this.feed.push({ text: `${this.nameOf(killer)} [${wn ?? getWeapon(w).name}${head ? " ✛HS" : ""}] ${this.nameOf(victim)}`, t: performance.now() });
     if (this.feed.length > 6) this.feed.shift();
   }
 
@@ -204,8 +266,8 @@ export class Game {
 
   die(p: PState, killer: string, w: WeaponId, head: boolean) {
     p.hp = 0; p.alive = false; p.deaths++;
-    if (p === this.me) { this.deadAt = performance.now(); this.fireDown = false; this.adsDown = false; if (document.pointerLockElement) void document.exitPointerLock(); }
-    this.send({ t: "kill", killer, victim: p.id, w, head }); this.onKill(killer, p.id, w, head);
+    if (p === this.me) { this.burstLeft = 0; this.fireQueued = false; this.jumpQueued = false; this.deadAt = performance.now(); this.fireDown = false; this.adsDown = false; if (document.pointerLockElement) void document.exitPointerLock(); }
+    this.send({ t: "kill", killer, victim: p.id, w, wn: getWeapon(w).name, head }); this.onKill(killer, p.id, w, head);
     this.send({ t: "state", s: this.pub(p) });
   }
 
@@ -215,21 +277,48 @@ export class Game {
     else this.send({ t: "hit", target, from: shooter, dmg, w });
   }
 
-  spawn(weapon: WeaponId, cheats: CheatId[]) {
+  /** Spawn with a full loadout, or with one weapon id (it goes in its own slot and starts in hand). */
+  spawn(sel: WeaponId | Partial<Loadout>, cheats: CheatId[]) {
     const p = randomSpawn();
+    if (typeof sel === "string") {
+      const slot = getWeapon(sel).slot;
+      this.loadout = validLoadout({ ...this.loadout, ...(slot === "knife" ? {} : { [slot]: sel }) });
+      this.slot = slot;
+    } else { this.loadout = validLoadout(sel); this.slot = "primary"; }
+    for (const sl of SLOTS) this.ammoBy[sl] = getWeapon(this.loadout[sl]).mag;
+    const weapon = this.loadout[this.slot];
     Object.assign(this.me, { x: p.x, y: 0, z: p.z, hp: 100, alive: true, weapon, cheats });
-    this.vel = { x: 0, y: 0, z: 0 }; this.bloom = 0; this.ads = 0;
+    this.vel = { x: 0, y: 0, z: 0 }; this.bloom = 0; this.ads = 0; this.burstLeft = 0; this.fireQueued = false; this.jumpQueued = false;
     this.aimYaw = Math.atan2(p.x - MAP_W / 2, p.z - MAP_D / 2); this.aimPitch = 0;
-    this.ammo = WEAPONS[weapon].mag; this.reloadT = 0; this.cool = 0.3;
+    this.ammo = this.ammoBy[this.slot]; this.reloadT = 0; this.cool = 0.3;
     this.buildViewmodel(weapon);
     this.el?.requestPointerLock();
   }
+
+  /** Take out the weapon in slot 1 (primary), 2 (secondary) or 3 (knife). */
+  switchSlot(n: number) {
+    const slot = SLOTS[n - 1];
+    if (!slot || !this.me.alive || slot === this.slot) return;
+    this.ammoBy[this.slot] = this.ammo;
+    this.slot = slot; this.ammo = this.ammoBy[slot];
+    const id = this.loadout[slot];
+    this.me.weapon = id; this.reloadT = 0; this.burstLeft = 0; this.fireQueued = false; this.ads = 0;
+    this.cool = 0.35; // draw time
+    this.bloom = 0;
+    this.buildViewmodel(id);
+  }
+
+  /** Mouse button 1 went down or up. Single and burst weapons need a fresh click for every trigger pull. */
+  setFire(down: boolean) { this.fireDown = down; if (down) this.fireQueued = true; }
+
+  /** Space was pressed (not held): jump now, or in mid-air with the Infinite jumps cheat. */
+  pressJump() { this.jumpQueued = true; }
 
   has(c: CheatId) { return this.me.cheats.includes(c); }
 
   look(dx: number, dy: number) {
     if (!this.me.alive || document.pointerLockElement !== this.el) return;
-    const sens = 0.0022 * (1 - this.ads * (1 - 1 / WEAPONS[this.me.weapon].zoom));
+    const sens = 0.0022 * (1 - this.ads * (1 - 1 / getWeapon(this.me.weapon).zoom));
     this.aimYaw -= dx * sens;
     this.aimPitch = Math.max(-1.5, Math.min(1.5, this.aimPitch - dy * sens));
   }
@@ -245,7 +334,7 @@ export class Game {
 
   /** Fire one trigger pull along (yaw, pitch) with a spread cone half-angle. */
   fire(shooter: PState, yaw: number, pitch: number, spread: number, ignoreWalls: boolean) {
-    const W = WEAPONS[shooter.weapon];
+    const W = getWeapon(shooter.weapon);
     const pierce = ignoreWalls || W.id === "railgun";
     const all: PState[] = this.targets();
     if (this.me.alive) all.push(this.me);
@@ -261,11 +350,13 @@ export class Game {
         const h = rayPlayer(o, d, t);
         if (h.t < best) { best = h.t; victim = t; head = h.head; }
       }
-      const start = shooter === this.me ? this.muzzleWorld() : { x: o.x, y: o.y - 0.35, z: o.z };
-      const end = { x: o.x + d.x * best, y: o.y + d.y * best, z: o.z + d.z * best };
-      this.addTracer(start, end, shooter.color);
-      this.send({ t: "shot", a: start, b: end, c: shooter.color });
-      if (victim) this.hit(victim.id, head ? W.dmg * 2 : W.dmg, W.id, shooter.id, head);
+      if (!W.melee) {
+        const start = shooter === this.me ? this.muzzleWorld() : { x: o.x, y: o.y - 0.35, z: o.z };
+        const end = { x: o.x + d.x * best, y: o.y + d.y * best, z: o.z + d.z * best };
+        this.addTracer(start, end, shooter.color);
+        this.send({ t: "shot", a: start, b: end, c: shooter.color });
+      }
+      if (victim) this.hit(victim.id, damageAt(W, best, head), W.id, shooter.id, head);
     }
   }
 
@@ -286,7 +377,7 @@ export class Game {
   }
 
   update(dt: number, now: number) {
-    const me = this.me; const W = WEAPONS[me.weapon];
+    const me = this.me; const W = getWeapon(me.weapon);
     for (const [id, r] of this.remotes) {
       const k = Math.min(1, dt * 15);
       r.rx += (r.x - r.rx) * k; r.ry += (r.y - r.ry) * k; r.rz += (r.z - r.rz) * k;
@@ -300,13 +391,15 @@ export class Game {
       if (this.keys.has("w")) f++; if (this.keys.has("s")) f--;
       if (this.keys.has("d")) s++; if (this.keys.has("a")) s--;
       const len = Math.hypot(f, s) || 1;
-      const sp = RUN_SPEED * W.speed * (this.has("speedhack") ? 2 : 1) * (1 - this.ads * 0.45);
+      const sp = RUN_SPEED * weaponSpeed(W) * (this.has("speedhack") ? 2 : 1) * (1 - this.ads * 0.45);
       const sy = Math.sin(this.aimYaw), cy = Math.cos(this.aimYaw);
       const wx = ((-sy * f + cy * s) / len) * sp, wz = ((-cy * f - sy * s) / len) * sp;
       const accel = this.grounded ? 14 : 2.5;
       this.vel.x += (wx - this.vel.x) * Math.min(1, accel * dt);
       this.vel.z += (wz - this.vel.z) * Math.min(1, accel * dt);
-      if (this.keys.has(" ") && this.grounded) { this.vel.y = JUMP_V * (this.has("bhop") ? 1.45 : 1); this.grounded = false; }
+      const wantJump = this.jumpQueued || (this.keys.has(" ") && this.grounded); // holding Space on the ground keeps bunny-hopping
+      this.jumpQueued = false;
+      if (wantJump && (this.grounded || this.has("airjump"))) { this.vel.y = JUMP_V * (this.has("bhop") ? 1.45 : 1); this.grounded = false; }
       this.vel.y -= GRAVITY * dt;
       let nx = me.x + this.vel.x * dt, nz = me.z + this.vel.z * dt;
       if (!this.has("noclip")) { const c = collide(nx, nz, me.y); nx = c.x; nz = c.z; }
@@ -342,20 +435,32 @@ export class Game {
 
       // spread: bloom from consecutive shots recovers over time; moving and jumping add on top
       this.bloom = Math.max(0, this.bloom - W.recover * dt);
-      const hs = Math.hypot(this.vel.x, this.vel.z) / (RUN_SPEED * W.speed);
+      const hs = Math.hypot(this.vel.x, this.vel.z) / (RUN_SPEED * weaponSpeed(W) || 1);
       this.spread = this.has("nospread") ? 0 : computeSpread(W, { bloom: this.bloom, speedFrac: hs, airborne: !this.grounded, ads: this.ads });
 
       this.cool -= dt;
       if (this.reloadT > 0) { this.reloadT -= dt; if (this.reloadT <= 0) this.ammo = W.mag; }
-      if (this.keys.has("r") && this.reloadT <= 0 && this.ammo < W.mag && !this.has("infammo")) this.reloadT = W.reload;
-      if ((this.fireDown || trig) && this.cool <= 0 && this.reloadT <= 0 && this.ammo > 0) {
-        this.cool = 1 / (W.rate * (this.has("rapidfire") ? 3 : 1));
-        this.fire(me, shotYaw, shotPitch, this.spread, this.has("magicbullets"));
+      if (this.keys.has("r") && !W.melee && this.reloadT <= 0 && this.ammo < W.mag && !this.has("infammo")) { this.reloadT = W.reload; this.burstLeft = 0; }
+      const canShoot = this.reloadT <= 0 && (W.melee || this.ammo > 0);
+      const auto = W.fireMode === "auto";
+      const pull = auto ? this.fireDown : this.fireQueued;
+      let shoot = false;
+      if (this.cool <= 0 && canShoot) {
+        if (this.burstLeft > 0) shoot = true; // a started burst finishes by itself
+        else if (pull || trig) { shoot = true; if (W.fireMode === "burst") this.burstLeft = W.burstCount; }
+      }
+      if (shoot) {
+        const rapid = this.has("rapidfire") ? 3 : 1;
+        this.fireQueued = false;
+        this.fire(me, shotYaw, shotPitch, W.melee ? 0 : this.spread, this.has("magicbullets"));
+        if (W.fireMode === "burst") { this.burstLeft--; this.cool = this.burstLeft > 0 ? 1 / (W.rate * rapid) : W.burstGap / rapid; }
+        else this.cool = 1 / (W.rate * rapid);
         this.bloom = Math.min(W.max, this.bloom + W.bloom);
         if (!this.has("aimbot")) this.aimPitch = Math.min(1.5, this.aimPitch + W.kick * (1 - this.ads * 0.5));
         this.flashT = now;
-        if (!this.has("infammo")) { this.ammo--; if (this.ammo <= 0) this.reloadT = W.reload; }
-      }
+        if (!W.melee && !this.has("infammo")) { this.ammo--; if (this.ammo <= 0) { this.reloadT = W.reload; this.burstLeft = 0; } }
+      } else if (!canShoot) { this.burstLeft = 0; this.fireQueued = false; }
+      if (auto) this.fireQueued = false;
       me.yaw = shotYaw; me.pitch = this.aimPitch;
     }
 
@@ -366,7 +471,7 @@ export class Game {
         if (b.respawn <= 0) { const p = randomSpawn(); Object.assign(b, { x: p.x, y: 0, z: p.z, hp: 100, alive: true, tx: p.x, tz: p.z }); }
         continue;
       }
-      const BW = WEAPONS[b.weapon];
+      const BW = getWeapon(b.weapon);
       const all = this.targets().filter((t) => t.id !== b.id);
       if (this.me.alive) all.push(this.me);
       const be = this.eye(b);
@@ -378,7 +483,7 @@ export class Game {
       if (Math.hypot(b.tx - b.x, b.tz - b.z) < 1) { const p = randomSpawn(); b.tx = p.x; b.tz = p.z; }
       const ang = Math.atan2(-(b.tx - b.x), -(b.tz - b.z));
       const ox = b.x, oz = b.z;
-      const mv = 4 * BW.speed * dt * (tgt ? 0.5 : 1);
+      const mv = 4 * weaponSpeed(BW) * dt * (tgt ? 0.5 : 1);
       const c = collide(b.x - Math.sin(ang) * mv, b.z - Math.cos(ang) * mv, 0);
       b.x = c.x; b.z = c.z;
       if (Math.hypot(b.x - ox, b.z - oz) < mv * 0.3) { const p = randomSpawn(); b.tx = p.x; b.tz = p.z; }
@@ -402,7 +507,7 @@ export class Game {
 
   render(now: number) {
     const r = this.renderer, el = this.el; if (!r || !el) return;
-    const me = this.me, W = WEAPONS[me.weapon];
+    const me = this.me, W = getWeapon(me.weapon);
     // camera
     const cam = this.camera;
     cam.position.set(me.x, me.y + EYE, me.z);
@@ -413,7 +518,16 @@ export class Game {
     // viewmodel: hip -> sights, with a little bob
     const bob = this.grounded ? Math.sin(now / 90) * Math.min(1, Math.hypot(this.vel.x, this.vel.z) / 6) * 0.012 : 0;
     const kick = Math.max(0, 1 - (now - this.flashT) / 80);
-    this.view.visible = me.alive && !(W.id === "sniper" && this.ads > 0.85);
+    this.view.visible = me.alive && !(W.aim === "scope" && this.ads > 0.85);
+    // laser dot: where the weapon points, shown while aiming down sights
+    if (me.alive && W.aim === "laser" && this.ads > 0.3) {
+      const eyeP = this.eye(me), cp = Math.cos(this.aimPitch);
+      const dir = { x: -Math.sin(this.aimYaw) * cp, y: Math.sin(this.aimPitch), z: -Math.cos(this.aimYaw) * cp };
+      const t = Math.max(0.1, rayWorld(eyeP, dir, W.range) - 0.03);
+      this.laser.position.set(eyeP.x + dir.x * t, eyeP.y + dir.y * t, eyeP.z + dir.z * t);
+      this.laser.scale.setScalar(Math.max(1, t / 12));
+      this.laser.visible = true;
+    } else this.laser.visible = false;
     this.view.position.set(0.22 * (1 - this.ads), -0.2 + 0.1 * this.ads + bob, -0.35 + kick * 0.05);
     this.flash.visible = kick > 0.4;
     // avatars
@@ -441,7 +555,7 @@ export class Game {
   drawOverlay(now: number, ts: PState[]) {
     const cv = this.overlay; if (!cv) return;
     const ctx = cv.getContext("2d"); if (!ctx) return;
-    const w = cv.width, h = cv.height, me = this.me, W = WEAPONS[me.weapon];
+    const w = cv.width, h = cv.height, me = this.me, W = getWeapon(me.weapon);
     ctx.clearRect(0, 0, w, h);
     const cam = this.camera;
     const proj = (x: number, y: number, z: number) => {
@@ -465,7 +579,7 @@ export class Game {
         ctx.fillStyle = t.hp > 50 ? "#a6ff3b" : t.hp > 25 ? "#ffb020" : "#ff3b6b";
         const hf = Math.max(0, t.hp) / 100; ctx.fillRect(top.x - bw / 2 - 6, top.y + bh * (1 - hf), 4, bh * hf);
         ctx.fillStyle = "#ffe633"; ctx.font = "11px monospace"; ctx.textAlign = "center";
-        ctx.fillText(`${WEAPONS[t.weapon].name} ${Math.round(dist)}m`, foot.x, foot.y + 13);
+        ctx.fillText(`${getWeapon(t.weapon).name} ${Math.round(dist)}m`, foot.x, foot.y + 13);
       }
       if (vis || wh || esp) {
         ctx.fillStyle = "#fff"; ctx.font = "bold 12px sans-serif"; ctx.textAlign = "center";
@@ -474,7 +588,7 @@ export class Game {
     }
     if (me.alive) {
       const cx = w / 2, cy = h / 2;
-      const scoped = W.id === "sniper" && this.ads > 0.85;
+      const scoped = W.aim === "scope" && this.ads > 0.85;
       if (scoped) {
         const rad = Math.min(w, h) * 0.42;
         ctx.fillStyle = "#000"; ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.arc(cx, cy, rad, 0, Math.PI * 2, true); ctx.fill();
@@ -510,6 +624,7 @@ export class Game {
     // minimap
     const mw = 200, s = mw / MAP_W, mh = MAP_D * s, mx = w - mw - 16, my = h - mh - 16;
     ctx.fillStyle = "rgba(10,12,16,0.75)"; ctx.fillRect(mx, my, mw, mh);
+    if (FLOORS) { ctx.fillStyle = "rgba(120,128,138,0.28)"; for (const f of FLOORS) ctx.fillRect(mx + f.x * s, my + f.z * s, f.w * s, f.d * s); }
     ctx.fillStyle = "#59616b"; for (const b of BOXES) ctx.fillRect(mx + b.x * s, my + b.z * s, Math.max(1, b.w * s), Math.max(1, b.d * s));
     if (this.has("radar")) for (const t of ts) { ctx.fillStyle = t.color; ctx.beginPath(); ctx.arc(mx + t.x * s, my + t.z * s, 3, 0, 7); ctx.fill(); }
     if (me.alive) {
@@ -566,11 +681,12 @@ export class Game {
       feed: this.feed.filter((f) => performance.now() - f.t < 6000),
       peers: this.isHost ? this.conns.length : this.remotes.size, status: this.status,
       locked: typeof document !== "undefined" && !!this.el && document.pointerLockElement === this.el,
+      loadout: this.loadout, slot: this.slot,
     };
   }
 
   destroy() {
-    this.detach();
+    this.detach(); this.stopHello();
     this.send({ t: "leave", id: this.me.id });
     this.peer?.destroy();
   }

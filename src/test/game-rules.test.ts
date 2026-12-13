@@ -67,11 +67,23 @@ describe("Infinite Jumps", () => {
     game.keys.add(" ");
     game.pressJump();
     game.update(1 / 60, 0);
-    const fallingVelocity = game.vel.y - 1;
+    const before = game.vel.y;
 
     game.pressJump();
     game.update(1 / 60, 1000 / 60);
 
-    expect(game.vel.y).toBeLessThan(fallingVelocity);
+    // Only gravity acts: the second Space press must not push the player up again.
+    expect(game.vel.y).toBeCloseTo(before - 20 / 60);
+  });
+});
+
+describe("Jumping", () => {
+  it("jumps on a single Space press, without holding the key", () => {
+    const game = spawnedGame();
+    game.pressJump();
+    game.update(1 / 60, 0);
+
+    expect(game.grounded).toBe(false);
+    expect(game.vel.y).toBeGreaterThan(0);
   });
 });

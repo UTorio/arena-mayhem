@@ -1,13 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { Game, type UiSnapshot } from "@/game/game";
-import { CHEATS, WEAPONS, type CheatId, type WeaponId } from "@/game/engine";
+import { CHEATS, type CheatId } from "@/game/engine";
+import { DEFAULT_LOADOUT, SLOTS, SLOT_LABEL, FIRE_LABEL, getWeapon, loadWeapons, validLoadout, weaponsInSlot, type Loadout, type WeaponSlot } from "@/game/weapons";
+import { CLASSIC_ID, getSelectedMapId, loadMaps, selectedMap, setSelectedMapId, type MapDef } from "@/game/maps";
+import MapEditor from "@/components/MapEditor";
+import WeaponEditor from "@/components/WeaponEditor";
 
 function randomCode() {
   return Array.from({ length: 5 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 32)]).join("");
 }
 
 export default function GameApp() {
-  const [phase, setPhase] = useState<"lobby" | "game">("lobby");
+  const [phase, setPhase] = useState<"lobby" | "game" | "maps" | "weapons">("lobby");
+  useState(() => { loadWeapons(); }); // saved weapon edits, before anything reads the weapon list
+  const [maps, setMaps] = useState<MapDef[]>(() => loadMaps());
+  const [mapId, setMapId] = useState(() => (loadMaps().some((m) => m.id === getSelectedMapId()) ? getSelectedMapId() : CLASSIC_ID));
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [bots, setBots] = useState(3);
@@ -20,6 +27,7 @@ export default function GameApp() {
     const c = mode === "host" ? randomCode() : code.trim().toUpperCase();
     if (mode === "join" && c.length < 3) { setError("Enter a lobby code"); return; }
     const g = new Game(name.trim() || "Player" + Math.floor(Math.random() * 999));
+    if (mode === "host") g.setMap(selectedMap()); // joiners receive the host's map instead
     g.onError = (e) => setError(e);
     gameRef.current = g;
     setLobbyCode(c);
@@ -29,6 +37,8 @@ export default function GameApp() {
 
   const leave = () => { gameRef.current?.destroy(); gameRef.current = null; setPhase("lobby"); };
 
+  if (phase === "maps") return <MapEditor onBack={() => { setMaps(loadMaps()); setPhase("lobby"); }} />;
+  if (phase === "weapons") return <WeaponEditor onBack={() => setPhase("lobby")} />;
   if (phase === "game" && gameRef.current) return <Arena game={gameRef.current} code={lobbyCode} error={error} onLeave={leave} />;
 
   return (
@@ -56,9 +66,21 @@ export default function GameApp() {
               className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono tracking-widest outline-hidden focus:border-primary" />
             <button onClick={() => begin("join")} className="rounded-md border border-primary px-5 py-2 font-bold text-primary hover:bg-primary/10">Join</button>
           </div>
+          <label className="block">
+            <span className="text-xs font-mono text-muted-foreground">MAP WHEN YOU HOST (JOINERS PLAY THE HOST'S MAP)</span>
+            <select value={mapId} onChange={(e) => { setMapId(e.target.value); setSelectedMapId(e.target.value); }}
+              className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2">
+              <option value={CLASSIC_ID}>Classic arena</option>
+              {maps.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+            </select>
+          </label>
           {error && <p className="text-sm text-destructive">{error}</p>}
         </div>
-        <p className="mt-4 text-xs text-muted-foreground">WASD move · Space jump · Mouse look · Left click shoot · Right click aim down sights · R reload · Tab scoreboard</p>
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          <button onClick={() => setPhase("maps")} className="rounded-md border border-border px-4 py-2 text-sm hover:border-primary hover:text-primary">Map editor</button>
+          <button onClick={() => setPhase("weapons")} className="rounded-md border border-border px-4 py-2 text-sm hover:border-primary hover:text-primary">Weapon editor</button>
+        </div>
+        <p className="mt-4 text-xs text-muted-foreground">WASD move · Space jump · Mouse look · Left click shoot · Right click aim down sights · R reload · 1-3 switch weapon · Tab scoreboard</p>
       </div>
     </main>
   );
@@ -67,7 +89,7 @@ export default function GameApp() {
 function Arena({ game, code, error, onLeave }: { game: Game; code: string; error: string; onLeave: () => void }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [snap, setSnap] = useState<UiSnapshot>(() => game.snapshot());
-  const [weapon, setWeapon] = useState<WeaponId>("pistol");
+  const [loadout, setLoadout] = useState<Loadout>(() => validLoadout(DEFAULT_LOADOUT));
   const [cheats, setCheats] = useState<CheatId[]>(["esp"]);
   const [board, setBoard] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -79,6 +101,7 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
       if (e.target instanceof HTMLInputElement) return;
       if (e.key === "Tab") { e.preventDefault(); setBoard(true); }
       if (e.key === " ") { e.preventDefault(); if (!e.repeat) game.pressJump(); }
+      if (!e.repeat && (e.key === "1" || e.key === "2" || e.key === "3")) game.switchSlot(Number(e.key));
       game.keys.add(e.key.toLowerCase());
     };
     const ku = (e: KeyboardEvent) => { if (e.key === "Tab") setBoard(false); game.keys.delete(e.key.toLowerCase()); };
@@ -86,12 +109,12 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
     const md = (e: MouseEvent) => {
       if (!game.me.alive || !el.contains(e.target as Node)) return;
       if (document.pointerLockElement !== el) { el.requestPointerLock(); return; }
-      if (e.button === 0) game.fireDown = true;
+      if (e.button === 0) game.setFire(true);
       if (e.button === 2) game.adsDown = true;
     };
-    const mu = (e: MouseEvent) => { if (e.button === 0) game.fireDown = false; if (e.button === 2) game.adsDown = false; };
+    const mu = (e: MouseEvent) => { if (e.button === 0) game.setFire(false); if (e.button === 2) game.adsDown = false; };
     const cm = (e: MouseEvent) => e.preventDefault();
-    const blur = () => { game.keys.clear(); game.fireDown = false; game.adsDown = false; };
+    const blur = () => { game.keys.clear(); game.setFire(false); game.adsDown = false; };
     window.addEventListener("keydown", kd); window.addEventListener("keyup", ku); window.addEventListener("contextmenu", cm);
     window.addEventListener("mousemove", mm); window.addEventListener("mousedown", md); window.addEventListener("mouseup", mu); window.addEventListener("blur", blur);
     const iv = setInterval(() => setSnap(game.snapshot()), 150);
@@ -102,7 +125,7 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
     };
   }, [game]);
 
-  const W = WEAPONS[snap.me.weapon];
+  const W = getWeapon(snap.me.weapon);
   const canSpawn = !snap.me.alive && (snap.me.deaths === 0 || snap.deadFor > 2);
   const toggle = (c: CheatId) => setCheats((p) => (p.includes(c) ? p.filter((x) => x !== c) : [...p, c]));
 
@@ -134,7 +157,14 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
           </div>
           <div className="rounded-lg bg-card/85 p-3">
             <div className="font-mono text-xs text-muted-foreground">{W.name.toUpperCase()}</div>
-            <div className="font-display text-4xl font-bold">{snap.me.cheats.includes("infammo") ? "∞" : snap.reloading ? "..." : `${snap.ammo}/${W.mag}`}</div>
+            <div className="font-display text-4xl font-bold">{W.melee || snap.me.cheats.includes("infammo") ? "∞" : snap.reloading ? "..." : `${snap.ammo}/${W.mag}`}</div>
+          </div>
+          <div className="rounded-lg bg-card/85 p-2 font-mono text-xs">
+            {SLOTS.map((sl, i) => (
+              <div key={sl} className={`flex gap-2 px-1 py-0.5 ${snap.slot === sl ? "text-primary" : "text-muted-foreground"}`}>
+                <span>{i + 1}</span><span className={snap.slot === sl ? "font-bold" : ""}>{getWeapon(snap.loadout[sl]).name}</span>
+              </div>
+            ))}
           </div>
           {snap.me.cheats.length > 0 && (
             <div className="max-w-xs rounded-lg bg-card/85 p-3 font-mono text-[10px] text-primary">
@@ -158,15 +188,22 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
       {!snap.me.alive && (
         <div className="absolute inset-y-0 left-0 flex w-full max-w-xl flex-col overflow-y-auto bg-background/90 p-6 backdrop-blur-sm">
           <h2 className="font-display text-4xl font-bold">{snap.me.deaths === 0 ? "Gear up" : <span className="text-destructive">You died</span>}</h2>
-          <h3 className="mt-5 font-mono text-xs tracking-widest text-muted-foreground">WEAPON</h3>
-          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {Object.values(WEAPONS).map((w) => (
-              <button key={w.id} onClick={() => setWeapon(w.id)}
-                className={`rounded-md border p-2 text-left ${weapon === w.id ? "border-primary bg-primary/10" : "border-border hover:border-muted-foreground"}`}>
-                <div className="font-bold">{w.name}</div><div className="text-xs text-muted-foreground">{w.desc}</div>
-              </button>
-            ))}
-          </div>
+          {(["primary", "secondary"] as WeaponSlot[]).map((slot) => (
+            <div key={slot}>
+              <h3 className="mt-5 font-mono text-xs tracking-widest text-muted-foreground">{SLOT_LABEL[slot].toUpperCase()} · KEY {slot === "primary" ? 1 : 2}</h3>
+              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {weaponsInSlot(slot).map((w) => (
+                  <button key={w.id} onClick={() => setLoadout((l) => ({ ...l, [slot]: w.id }))}
+                    className={`rounded-md border p-2 text-left ${loadout[slot] === w.id ? "border-primary bg-primary/10" : "border-border hover:border-muted-foreground"}`}>
+                    <div className="font-bold">{w.name}</div>
+                    <div className="text-xs text-muted-foreground">{w.desc}</div>
+                    <div className="mt-1 font-mono text-[10px] text-muted-foreground">{w.dmg} dmg · {FIRE_LABEL[w.fireMode]}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+          <p className="mt-3 text-xs text-muted-foreground">Key 3 is your knife, always equipped.</p>
           <div className="mt-5 flex items-center justify-between">
             <h3 className="font-mono text-xs tracking-widest text-muted-foreground">CHEATS</h3>
             <div className="flex gap-3 text-xs">
@@ -186,7 +223,7 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
               );
             })}
           </div>
-          <button disabled={!canSpawn} onClick={() => game.spawn(weapon, cheats)}
+          <button disabled={!canSpawn} onClick={() => game.spawn(validLoadout(loadout), cheats)}
             className="mt-6 rounded-md bg-primary py-3 font-display text-xl font-bold text-primary-foreground disabled:opacity-40">
             {canSpawn ? "Spawn" : `Respawn in ${Math.max(0, 2 - snap.deadFor).toFixed(1)}s`}
           </button>
