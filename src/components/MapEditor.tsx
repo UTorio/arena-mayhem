@@ -1,5 +1,6 @@
-import CloudBar, { useCloudSession } from "@/components/CloudBar";
-import { deleteFromCloud, publishMap } from "@/game/cloud";
+import CloudBar from "@/components/CloudBar";
+import { cloudConfigured, deleteFromCloud, publishMap } from "@/game/cloud";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CELL_EMPTY, CELL_FLOOR, CELL_HIGH, CELL_LOW, MAX_SPAWNS, MAX_ZONES, autoWallCells, blankBomb, blankMap, bombMissing, allMaps, isMapInCloud, loadMaps, mapIsPlayable,
@@ -36,7 +37,6 @@ export default function MapEditor({ onBack }: { onBack: () => void }) {
   const zoneStart = useRef<{ i: number; j: number } | null>(null);
   const last = useRef<{ i: number; j: number } | null>(null);
 
-  const session = useCloudSession();
   const [cloudNote, setCloudNote] = useState("");
   useEffect(() => { setMaps(allMaps()); }, []);
 
@@ -292,7 +292,7 @@ export default function MapEditor({ onBack }: { onBack: () => void }) {
                 <button onClick={duplicate} className="rounded-md border border-border px-3 py-2 text-sm hover:border-primary">Copy</button>
               </div>
               {msg && <p className="text-xs text-muted-foreground">{msg}</p>}
-              {session && (
+              {cloudConfigured() && (
                 <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-xs">
                   <button onClick={() => void cloudAction("publish")} className="rounded-md bg-primary px-3 py-1.5 font-bold text-primary-foreground hover:brightness-110">Publish to cloud</button>
                   {isMapInCloud(map.id) && <button onClick={() => { if (confirm(`Delete "${map.name}" for everyone?`)) void cloudAction("delete"); }} className="rounded-md border border-border px-3 py-1.5 hover:border-destructive hover:text-destructive">Delete from cloud</button>}
