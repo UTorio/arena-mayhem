@@ -629,7 +629,7 @@ export class Game {
       if (this.keys.has("r") && !W.melee && this.reloadT <= 0 && this.ammo < W.mag && !this.has("infammo")) { this.reloadT = W.reload; this.burstLeft = 0; }
       const canShoot = this.reloadT <= 0 && (W.melee || this.ammo > 0);
       const auto = W.fireMode === "auto";
-      const pull = auto ? this.fireDown : this.fireQueued;
+      const pull = auto ? this.fireDown : W.fireMode === "burst" ? this.fireDown || this.fireQueued : this.fireQueued; // holding the button repeats bursts
       let shoot = false;
       if (this.cool <= 0 && canShoot && !frozen) {
         if (this.burstLeft > 0) shoot = true; // a started burst finishes by itself

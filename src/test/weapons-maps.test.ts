@@ -75,6 +75,18 @@ describe("Weapon slots", () => {
     expect(g.ammo).toBe(DEFAULT_WEAPONS.burstrifle.mag - 3);
   });
 
+  it("keeps firing one burst after another while the button is held, and stops when released", () => {
+    const g = spawned({ primary: "burstrifle", secondary: "pistol" });
+    const mag = DEFAULT_WEAPONS.burstrifle.mag;
+    g.setFire(true);
+    for (let i = 0; i < 180; i++) g.update(1 / 60, i * (1000 / 60)); // 3 s held
+    const used = mag - g.ammo;
+    expect(used).toBeGreaterThanOrEqual(6); // at least two bursts
+    g.setFire(false);
+    for (let i = 180; i < 360; i++) g.update(1 / 60, i * (1000 / 60));
+    expect(mag - g.ammo).toBeLessThanOrEqual(used + 3); // a started burst may finish, no new one begins
+  });
+
   it("knife stabs without using ammo and hurts a close enemy", () => {
     const g = spawned();
     g.switchSlot(3);
