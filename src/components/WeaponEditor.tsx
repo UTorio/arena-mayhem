@@ -1,6 +1,8 @@
+import CloudBar, { useCloudSession } from "@/components/CloudBar";
+import { deleteFromCloud, publishWeapon } from "@/game/cloud";
 import { useState } from "react";
 import {
-  AIM_LABEL, DOT_LABEL, FIRE_LABEL, SLOT_LABEL, WEAPONS, isBuiltin, newCustomWeapon, removeWeapon, saveWeapon, weaponsInSlot,
+  AIM_LABEL, DOT_LABEL, FIRE_LABEL, SLOT_LABEL, WEAPONS, cloudWeapon, isBuiltin, isInCloud, newCustomWeapon, removeWeapon, saveWeapon, weaponsInSlot,
   type AimStyle, type FireMode, type Weapon, type WeaponSlot,
 } from "@/game/weapons";
 
@@ -63,6 +65,8 @@ function NumInput({ value, min, max, step, onCommit }: { value: number; min: num
 }
 
 export default function WeaponEditor({ onBack }: { onBack: () => void }) {
+  const session = useCloudSession();
+  const [note, setNote] = useState("");
   const [, force] = useState(0);
   const refresh = () => force((n) => n + 1);
   const [selId, setSelId] = useState("smg");
@@ -71,7 +75,17 @@ export default function WeaponEditor({ onBack }: { onBack: () => void }) {
 
   const update = (patch: Partial<Weapon>) => { if (!w) return; saveWeapon({ ...w, ...patch }); refresh(); };
   const duplicate = () => { if (!w || w.melee) return; const c = saveWeapon(newCustomWeapon(w)); setSelId(c.id); refresh(); };
-  const remove = () => { if (!w || w.melee) return; removeWeapon(w.id); if (!isBuiltin(w.id)) setSelId("smg"); refresh(); };
+  const remove = () => { if (!w || w.melee) return; removeWeapon(w.id); if (!isBuiltin(w.id) && !isInCloud(w.id)) setSelId("smg"); refresh(); };
+  const cloudAction = async (what: "publish" | "delete") => {
+    if (!w) return;
+    setNote(what === "publish" ? "Publishing..." : "Deleting...");
+    try {
+      if (what === "publish") { await publishWeapon(w); setNote(`Published "${w.name}" for everyone.`); }
+      else { await deleteFromCloud("weapons", w.id); setNote(isBuiltin(w.id) ? "Back to the built-in version for everyone." : "Deleted from the cloud."); }
+    } catch (e) { setNote(e instanceof Error ? e.message : "Cloud error"); }
+    refresh();
+  };
+  const sameAsCloud = w && cloudWeapon(w.id) && JSON.stringify(cloudWeapon(w.id)) === JSON.stringify(w);
 
   return (
     <main className="min-h-screen bg-background text-foreground p-4 sm:p-6">
@@ -80,7 +94,8 @@ export default function WeaponEditor({ onBack }: { onBack: () => void }) {
           <h1 className="font-display text-3xl font-bold">Weapon <span className="text-primary">editor</span></h1>
           <button onClick={onBack} className="rounded-md border border-border px-4 py-2 text-sm hover:border-primary hover:text-primary">Back</button>
         </div>
-        <p className="mt-1 text-sm text-muted-foreground">Edits are saved on this device. You need a primary and a secondary to spawn; the knife is always equipped. Keys 1, 2 and 3 switch between them in a match.</p>
+        <CloudBar />
+        <p className="mt-2 text-sm text-muted-foreground">Edits are saved on this device; Publish shares them with everyone. You need a primary and a secondary to spawn; the knife is always equipped. Keys 1, 2 and 3 switch between them in a match.</p>
         <div className="mt-5 grid gap-4 md:grid-cols-[16rem_minmax(0,1fr)]">
           <div className="space-y-4">
             {(["primary", "secondary", "knife"] as WeaponSlot[]).map((slot) => (
@@ -92,6 +107,7 @@ export default function WeaponEditor({ onBack }: { onBack: () => void }) {
                       className={`w-full rounded-md border px-3 py-2 text-left text-sm ${x.id === w?.id ? "border-primary bg-primary/10" : "border-border hover:border-muted-foreground"}`}>
                       <span className="font-bold">{x.name}</span>
                       {!isBuiltin(x.id) && <span className="ml-2 text-[10px] text-primary">CUSTOM</span>}
+                      {isInCloud(x.id) && <span className="ml-2 text-[10px] text-muted-foreground">CLOUD</span>}
                     </button>
                   ))}
                 </div>
@@ -104,8 +120,15 @@ export default function WeaponEditor({ onBack }: { onBack: () => void }) {
                 <input value={w.name} onChange={(e) => update({ name: e.target.value })} aria-label="Weapon name"
                   className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 font-display text-xl font-bold outline-hidden focus:border-primary" />
                 {!w.melee && <button onClick={duplicate} className="rounded-md border border-border px-3 py-2 text-sm hover:border-primary">New from this</button>}
-                {!w.melee && <button onClick={remove} className="rounded-md border border-border px-3 py-2 text-sm hover:border-destructive hover:text-destructive">{isBuiltin(w.id) ? "Reset" : "Delete"}</button>}
+                {!w.melee && <button onClick={remove} className="rounded-md border border-border px-3 py-2 text-sm hover:border-destructive hover:text-destructive">{isBuiltin(w.id) || isInCloud(w.id) ? "Reset" : "Delete"}</button>}
               </div>
+              {session && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                  <button onClick={() => void cloudAction("publish")} disabled={!!sameAsCloud} className="rounded-md bg-primary px-3 py-1.5 font-bold text-primary-foreground disabled:opacity-40">{sameAsCloud ? "Published" : "Publish to cloud"}</button>
+                  {isInCloud(w.id) && <button onClick={() => void cloudAction("delete")} className="rounded-md border border-border px-3 py-1.5 hover:border-destructive hover:text-destructive">{isBuiltin(w.id) ? "Remove cloud edits" : "Delete from cloud"}</button>}
+                  {note && <span className="text-xs text-muted-foreground">{note}</span>}
+                </div>
+              )}
               <input value={w.desc} onChange={(e) => update({ desc: e.target.value })} aria-label="Description" placeholder="Short description"
                 className="mt-2 w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm outline-hidden focus:border-primary" />
               {w.melee && <p className="mt-2 text-xs text-muted-foreground">The knife can't be added, removed or chosen: everyone carries exactly one. Only its numbers can change.</p>}

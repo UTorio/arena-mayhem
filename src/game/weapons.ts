@@ -48,14 +48,44 @@ export const DEFAULT_WEAPONS: Record<BuiltinId, Weapon> = {
 export const DEFAULT_LOADOUT: Loadout = { primary: "smg", secondary: "pistol", knife: "knife" };
 export const KNIFE_ID: BuiltinId = "knife";
 
+let cloudWeapons: Record<string, Weapon> = {}; // set by setCloudWeapons; declared before the registry is first built
+
 /** Live registry: built-ins plus the player's edits and custom weapons. Mutated in place by loadWeapons(). */
 export const WEAPONS = {} as Record<BuiltinId, Weapon> & Record<string, Weapon>;
 resetRegistry();
 
+/**
+ * Shared content from the cloud: edits to built-in weapons and weapons made by other editors.
+ * It sits between the built-ins and this device's own edits, and is the "original" that Reset goes back to.
+ */
+
 function resetRegistry() {
   for (const k of Object.keys(WEAPONS)) delete WEAPONS[k];
   for (const [k, v] of Object.entries(DEFAULT_WEAPONS)) WEAPONS[k] = { ...v };
+  for (const [k, v] of Object.entries(cloudWeapons)) WEAPONS[k] = { ...v };
 }
+
+/** The weapon as it is without this device's edits: the cloud version, else the built-in, else nothing. */
+function baseOf(id: string): Weapon | undefined {
+  return cloudWeapons[id] ?? (DEFAULT_WEAPONS as Record<string, Weapon | undefined>)[id];
+}
+
+/** Cloud rows (id -> raw data). Everything is sanitized, since anyone with an account can write there. */
+export function setCloudWeapons(rows: Record<string, unknown>) {
+  const out: Record<string, Weapon> = {};
+  for (const [id, raw] of Object.entries(rows)) {
+    if (!raw || typeof raw !== "object" || !id || id.length > 40) continue;
+    const base = (DEFAULT_WEAPONS as Record<string, Weapon | undefined>)[id] ?? DEFAULT_WEAPONS.pistol;
+    const clean = sanitizeWeapon({ ...(raw as Partial<Weapon>), id }, base);
+    if (id === KNIFE_ID) clean.slot = "knife";
+    out[id] = clean;
+  }
+  cloudWeapons = out;
+  loadWeapons();
+}
+export const isInCloud = (id: WeaponId) => id in cloudWeapons;
+/** The weapon the way the cloud has it (what Publish would overwrite). */
+export const cloudWeapon = (id: WeaponId): Weapon | undefined => cloudWeapons[id];
 
 /** Weapon by id; unknown ids (e.g. another player's custom weapon) get a harmless stand-in. */
 export function getWeapon(id: WeaponId): Weapon {
@@ -133,7 +163,7 @@ function writeStore(s: Record<string, Weapon>) {
 function savedOnly(): Record<string, Weapon> {
   const out: Record<string, Weapon> = {};
   for (const [id, wp] of Object.entries(WEAPONS)) {
-    const def = (DEFAULT_WEAPONS as Record<string, Weapon | undefined>)[id];
+    const def = baseOf(id);
     if (!def || JSON.stringify(def) !== JSON.stringify(wp)) out[id] = wp;
   }
   return out;
@@ -144,7 +174,7 @@ export function loadWeapons() {
   resetRegistry();
   for (const [id, raw] of Object.entries(readStore())) {
     if (!raw || typeof raw !== "object") continue;
-    const base = (DEFAULT_WEAPONS as Record<string, Weapon | undefined>)[id] ?? DEFAULT_WEAPONS.pistol;
+    const base = baseOf(id) ?? DEFAULT_WEAPONS.pistol;
     const clean = sanitizeWeapon({ ...raw, id }, base);
     if (id === KNIFE_ID) clean.slot = "knife"; // the knife is not selectable and keeps its slot
     WEAPONS[id] = clean;
@@ -152,18 +182,24 @@ export function loadWeapons() {
 }
 
 export function saveWeapon(wp: Weapon) {
-  const clean = sanitizeWeapon(wp, (DEFAULT_WEAPONS as Record<string, Weapon | undefined>)[wp.id] ?? DEFAULT_WEAPONS.pistol);
+  const clean = sanitizeWeapon(wp, baseOf(wp.id) ?? DEFAULT_WEAPONS.pistol);
   if (wp.id === KNIFE_ID) clean.slot = "knife";
   WEAPONS[wp.id] = clean;
   writeStore(savedOnly());
   return clean;
 }
 
-/** Custom weapons are deleted; built-ins go back to their original stats. */
+/** Weapons that exist only on this device are deleted; the rest go back to the cloud (or built-in) version. */
 export function removeWeapon(id: WeaponId) {
-  const def = (DEFAULT_WEAPONS as Record<string, Weapon | undefined>)[id];
+  const def = baseOf(id);
   if (def) WEAPONS[id] = { ...def }; else delete WEAPONS[id];
   writeStore(savedOnly());
+}
+
+/** Drop this device's copy so it follows the cloud again (used right after publishing it). */
+export function forgetLocalWeapon(id: WeaponId) {
+  const s = readStore() as Record<string, Weapon>;
+  delete s[id]; writeStore(s); loadWeapons();
 }
 
 export function newCustomWeapon(from: Weapon): Weapon {

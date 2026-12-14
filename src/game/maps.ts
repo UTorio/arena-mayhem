@@ -148,6 +148,21 @@ export function cleanBomb(raw: unknown, w: number, d: number): BombConfig | unde
 // ---------- persistence ----------
 const KEY = "arena-mayhem.maps.v1", SEL = "arena-mayhem.selectedMap";
 
+/** Maps shared through the cloud. This device's own saves with the same id win over them. */
+let cloudMaps: MapDef[] = [];
+export function setCloudMaps(rows: unknown[]) { cloudMaps = rows.map(cleanMap).filter((m): m is MapDef => !!m); }
+export const cloudMapById = (id: string) => cloudMaps.find((m) => m.id === id);
+export const isMapInCloud = (id: string) => cloudMaps.some((m) => m.id === id);
+/** Every map the player can pick: the cloud's, replaced by the local copy where this device edited one. */
+export function allMaps(): MapDef[] {
+  const local = loadMaps();
+  const ids = new Set(local.map((m) => m.id));
+  return [...cloudMaps.filter((m) => !ids.has(m.id)), ...local];
+}
+
+/** Drop this device's copy so it follows the cloud again (used right after publishing it). */
+export function forgetLocalMap(id: string) { saveMaps(loadMaps().filter((m) => m.id !== id)); }
+
 export function loadMaps(): MapDef[] {
   try {
     if (typeof localStorage === "undefined") return [];
@@ -167,5 +182,5 @@ export function setSelectedMapId(id: string) {
 /** The map the host will play: the saved one, or null for the classic arena. */
 export function selectedMap(): MapDef | null {
   const id = getSelectedMapId();
-  return id === CLASSIC_ID ? null : loadMaps().find((m) => m.id === id) ?? null;
+  return id === CLASSIC_ID ? null : allMaps().find((m) => m.id === id) ?? null;
 }
