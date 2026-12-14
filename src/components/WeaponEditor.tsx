@@ -1,5 +1,6 @@
-import CloudBar, { useCloudSession } from "@/components/CloudBar";
-import { deleteFromCloud, publishWeapon } from "@/game/cloud";
+import CloudBar from "@/components/CloudBar";
+import { cloudConfigured, deleteFromCloud, publishWeapon } from "@/game/cloud";
+
 import { useState } from "react";
 import {
   AIM_LABEL, DOT_LABEL, FIRE_LABEL, SLOT_LABEL, WEAPONS, cloudWeapon, isBuiltin, isInCloud, newCustomWeapon, removeWeapon, saveWeapon, weaponsInSlot,
@@ -65,7 +66,6 @@ function NumInput({ value, min, max, step, onCommit }: { value: number; min: num
 }
 
 export default function WeaponEditor({ onBack }: { onBack: () => void }) {
-  const session = useCloudSession();
   const [note, setNote] = useState("");
   const [, force] = useState(0);
   const refresh = () => force((n) => n + 1);
@@ -122,7 +122,7 @@ export default function WeaponEditor({ onBack }: { onBack: () => void }) {
                 {!w.melee && <button onClick={duplicate} className="rounded-md border border-border px-3 py-2 text-sm hover:border-primary">New from this</button>}
                 {!w.melee && <button onClick={remove} className="rounded-md border border-border px-3 py-2 text-sm hover:border-destructive hover:text-destructive">{isBuiltin(w.id) || isInCloud(w.id) ? "Reset" : "Delete"}</button>}
               </div>
-              {session && (
+              {cloudConfigured() && (
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
                   <button onClick={() => void cloudAction("publish")} disabled={!!sameAsCloud} className="rounded-md bg-primary px-3 py-1.5 font-bold text-primary-foreground disabled:opacity-40">{sameAsCloud ? "Published" : "Publish to cloud"}</button>
                   {isInCloud(w.id) && <button onClick={() => void cloudAction("delete")} className="rounded-md border border-border px-3 py-1.5 hover:border-destructive hover:text-destructive">{isBuiltin(w.id) ? "Remove cloud edits" : "Delete from cloud"}</button>}

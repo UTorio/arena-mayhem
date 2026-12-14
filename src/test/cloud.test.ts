@@ -13,13 +13,10 @@ function fakeServer() {
     const body = init.body ? JSON.parse(init.body as string) : undefined;
     calls.push({ method, url, auth: h["Authorization"] ?? null, body });
     const json = (o: unknown, status = 200) => ({ ok: status < 300, status, json: async () => o });
-    if (url.includes("/auth/v1/token?grant_type=password")) return body.password === "secret1" ? json({ access_token: "A", refresh_token: "R", expires_in: 3600, user: { email: body.email } }) : json({ error_description: "Invalid login credentials" }, 400);
-    if (url.includes("/auth/v1/signup")) return json({ id: "u1" }); // email confirmation required: no session
     const m = /rest\/v1\/(weapons|maps)(\?(.*))?$/.exec(url);
     if (!m) return json({}, 404);
     const name = m[1] as "weapons" | "maps"; const t = tables[name];
     if (method === "GET") return json(t);
-    if (h["Authorization"] === `Bearer ${KEY}`) return json({ message: "new row violates row-level security policy" }, 401); // anonymous can only read
     if (method === "POST") { const i = t.findIndex((r) => r.id === body.id); if (i >= 0) t[i] = body; else t.push(body); return json(null, 201); }
     if (method === "DELETE") { const id = decodeURIComponent((m[3] ?? "").replace("id=eq.", "")); tables[name] = t.filter((r) => r.id !== id); return json(null, 204); }
     return json({}, 400);
@@ -85,16 +82,12 @@ describe("Cloud content", () => {
     expect(maps.allMaps()[0]!.name).toBe("My edit");
   });
 
-  it("signs in, publishes a weapon, and everyone then gets it; anonymous writes are refused", async () => {
+  it("publishes a weapon without any login, and everyone then gets it; deleting removes it", async () => {
     const srv = fakeServer(); const { cloud, weapons } = await load();
     const w = weapons.saveWeapon({ ...weapons.newCustomWeapon(weapons.DEFAULT_WEAPONS.pistol), name: "Mine" });
-    await expect(cloud.publishWeapon(w)).rejects.toThrow("Sign in first");
-    await expect(cloud.signIn("a@b.c", "wrong")).rejects.toThrow("Invalid login credentials");
-    await cloud.signIn("a@b.c", "secret1");
-    expect(cloud.currentSession()?.email).toBe("a@b.c");
     await cloud.publishWeapon(w);
     expect(srv.tables.weapons.map((r) => r.id)).toEqual([w.id]);
-    expect(srv.calls.find((c) => c.method === "POST" && c.url.includes("/rest/v1/"))?.auth).toBe("Bearer A");
+    expect(srv.calls.find((c) => c.method === "POST")?.auth).toBe(`Bearer ${KEY}`); // the public key, no session
     expect(weapons.isInCloud(w.id)).toBe(true);
     // the local copy was dropped so this device follows the cloud again
     expect(JSON.parse(localStorage.getItem("arena-mayhem.weapons.v1") ?? "{}")[w.id]).toBeUndefined();
@@ -104,20 +97,18 @@ describe("Cloud content", () => {
     expect(weapons.WEAPONS[w.id]).toBeUndefined();
   });
 
-  it("sign up without a session asks for email confirmation; sign out clears the session", async () => {
-    fakeServer(); const { cloud } = await load();
-    expect(await cloud.signUp("n@b.c", "secret1")).toBe(false);
-    expect(cloud.currentSession()).toBeNull();
-    await cloud.signIn("n@b.c", "secret1");
-    expect(cloud.currentSession()).not.toBeNull();
-    cloud.signOut();
-    expect(cloud.currentSession()).toBeNull();
+  it("keeps this device's version when the cloud can't be reached after publishing", async () => {
+    fakeServer(); const { cloud, weapons } = await load();
+    const w = weapons.saveWeapon({ ...weapons.newCustomWeapon(weapons.DEFAULT_WEAPONS.pistol), name: "Offline" });
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => { if ((init?.method ?? "GET") === "GET") throw new Error("offline"); return real(url, init); }));
+    await cloud.publishWeapon(w);
+    expect(weapons.WEAPONS[w.id]?.name).toBe("Offline");
   });
 
   it("publishes a map, including its bomb setup", async () => {
     const srv = fakeServer(); const { cloud, maps } = await load();
-    await cloud.signIn("a@b.c", "secret1");
-    const m = maps.blankMap("Bomb map"); const c = maps.parseCells(m);
+      const m = maps.blankMap("Bomb map"); const c = maps.parseCells(m);
     for (let i = 0; i < 20; i++) for (let j = 0; j < 20; j++) c[j * m.w + i] = maps.CELL_FLOOR;
     const def = { ...m, cells: maps.stringifyCells(c), bomb: { ...maps.blankBomb(), bombSpawns: [{ x: 2, z: 2 }], disarmSpawns: [{ x: 15, z: 15 }], zones: [{ x: 8, z: 8, w: 3, d: 3 }] } };
     await cloud.publishMap(def);
