@@ -1,6 +1,8 @@
+import CloudBar, { useCloudSession } from "@/components/CloudBar";
+import { deleteFromCloud, publishMap } from "@/game/cloud";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  CELL_EMPTY, CELL_FLOOR, CELL_HIGH, CELL_LOW, MAX_SPAWNS, MAX_ZONES, autoWallCells, blankBomb, blankMap, bombMissing, loadMaps, mapIsPlayable,
+  CELL_EMPTY, CELL_FLOOR, CELL_HIGH, CELL_LOW, MAX_SPAWNS, MAX_ZONES, autoWallCells, blankBomb, blankMap, bombMissing, allMaps, isMapInCloud, loadMaps, mapIsPlayable,
   parseCells, saveMaps, stringifyCells, zoneLabel, type BombConfig, type CellType, type MapDef, type Zone,
 } from "@/game/maps";
 
@@ -34,7 +36,9 @@ export default function MapEditor({ onBack }: { onBack: () => void }) {
   const zoneStart = useRef<{ i: number; j: number } | null>(null);
   const last = useRef<{ i: number; j: number } | null>(null);
 
-  useEffect(() => { setMaps(loadMaps()); }, []);
+  const session = useCloudSession();
+  const [cloudNote, setCloudNote] = useState("");
+  useEffect(() => { setMaps(allMaps()); }, []);
 
   const auto = useMemo(() => autoWallCells(cells, map.w, map.d), [cells, map.w, map.d]);
 
@@ -188,16 +192,29 @@ export default function MapEditor({ onBack }: { onBack: () => void }) {
     const m = current();
     if (!mapIsPlayable(m)) { setMsg("Add at least one floor tile to spawn on."); return; }
     const dropped = bomb.bombSpawns.length + bomb.disarmSpawns.length - ((m.bomb?.bombSpawns.length ?? 0) + (m.bomb?.disarmSpawns.length ?? 0));
-    const next = maps.some((x) => x.id === m.id) ? maps.map((x) => (x.id === m.id ? m : x)) : [...maps, m];
-    saveMaps(next); setMaps(next); setMap(m); if (m.bomb) setBomb(m.bomb); setDirty(false);
+    // this device's own list only: maps that come from the cloud are not copied here unless they were edited
+    const local = loadMaps();
+    saveMaps(local.some((x) => x.id === m.id) ? local.map((x) => (x.id === m.id ? m : x)) : [...local, m]);
+    setMaps(allMaps()); setMap(m); if (m.bomb) setBomb(m.bomb); setDirty(false);
     setMsg(dropped > 0 ? `Saved. ${dropped} spawn(s) removed because they were no longer on floor.` : "Saved.");
   };
   const open = (m: MapDef) => { setMap(m); setCells(parseCells(m)); setBomb(m.bomb ?? blankBomb()); setDirty(false); setMsg(""); };
   const create = () => { const m = blankMap(); open(m); setDirty(true); };
   const duplicate = () => { const m = { ...current(), id: blankMap().id, name: map.name + " copy" }; open(m); setDirty(true); };
   const remove = (id: string) => {
-    const next = maps.filter((x) => x.id !== id); saveMaps(next); setMaps(next);
+    saveMaps(loadMaps().filter((x) => x.id !== id)); setMaps(allMaps());
     if (id === map.id) create();
+  };
+
+  const cloudAction = async (what: "publish" | "delete") => {
+    setCloudNote(what === "publish" ? "Publishing..." : "Deleting...");
+    try {
+      if (what === "publish") {
+        const m = current();
+        if (!mapIsPlayable(m)) { setCloudNote("Add at least one floor tile first."); return; }
+        await publishMap(m); setMap(m); setDirty(false); setMaps(allMaps()); setCloudNote(`Published "${m.name}" for everyone.`);
+      } else { await deleteFromCloud("maps", map.id); setMaps(allMaps()); setCloudNote("Deleted from the cloud."); }
+    } catch (e) { setCloudNote(e instanceof Error ? e.message : "Cloud error"); }
   };
 
   const floorCount = useMemo(() => cells.reduce((n, v) => n + (v === CELL_FLOOR ? 1 : 0), 0), [cells]);
@@ -219,7 +236,8 @@ export default function MapEditor({ onBack }: { onBack: () => void }) {
           <h1 className="font-display text-3xl font-bold">Map <span className="text-primary">editor</span></h1>
           <button onClick={() => { if (!dirty || confirm("Leave without saving?")) onBack(); }} className="rounded-md border border-border px-4 py-2 text-sm hover:border-primary hover:text-primary">Back</button>
         </div>
-        <p className="mt-1 text-sm text-muted-foreground">Top-down view, 1 square = 1 m. Any square next to a floor that has no floor gets a wall by itself. Pick your map in the lobby when you host.</p>
+        <CloudBar />
+        <p className="mt-2 text-sm text-muted-foreground">Top-down view, 1 square = 1 m. Any square next to a floor that has no floor gets a wall by itself. Pick your map in the lobby when you host.</p>
         <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
           <div>
             <div className="overflow-auto rounded-lg border border-border bg-card p-2">
@@ -274,17 +292,27 @@ export default function MapEditor({ onBack }: { onBack: () => void }) {
                 <button onClick={duplicate} className="rounded-md border border-border px-3 py-2 text-sm hover:border-primary">Copy</button>
               </div>
               {msg && <p className="text-xs text-muted-foreground">{msg}</p>}
+              {session && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-xs">
+                  <button onClick={() => void cloudAction("publish")} className="rounded-md bg-primary px-3 py-1.5 font-bold text-primary-foreground hover:brightness-110">Publish to cloud</button>
+                  {isMapInCloud(map.id) && <button onClick={() => { if (confirm(`Delete "${map.name}" for everyone?`)) void cloudAction("delete"); }} className="rounded-md border border-border px-3 py-1.5 hover:border-destructive hover:text-destructive">Delete from cloud</button>}
+                  {cloudNote && <span className="basis-full text-muted-foreground">{cloudNote}</span>}
+                </div>
+              )}
             </div>
             <div>
               <div className="mb-1 flex items-center justify-between font-mono text-xs tracking-widest text-muted-foreground">
-                <span>YOUR MAPS</span><button onClick={create} className="text-primary hover:underline">+ New</button>
+                <span>MAPS</span><button onClick={create} className="text-primary hover:underline">+ New</button>
               </div>
               <div className="space-y-1">
                 {maps.length === 0 && <p className="text-xs text-muted-foreground">None saved yet.</p>}
                 {maps.map((m) => (
                   <div key={m.id} className={`flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm ${m.id === map.id ? "border-primary" : "border-border"}`}>
                     <button className="min-w-0 flex-1 truncate text-left hover:text-primary" onClick={() => { if (!dirty || confirm("Discard unsaved changes?")) open(m); }}>{m.name}</button>
-                    <button className="text-xs text-muted-foreground hover:text-destructive" onClick={() => { if (confirm(`Delete "${m.name}"?`)) remove(m.id); }}>Delete</button>
+                    {isMapInCloud(m.id) && <span className="text-[10px] text-muted-foreground">CLOUD</span>}
+                    {loadMaps().some((x) => x.id === m.id) && (
+                      <button className="text-xs text-muted-foreground hover:text-destructive" onClick={() => { if (confirm(isMapInCloud(m.id) ? `Drop your local edits of "${m.name}"?` : `Delete "${m.name}"?`)) remove(m.id); }}>{isMapInCloud(m.id) ? "Reset" : "Delete"}</button>
+                    )}
                   </div>
                 ))}
               </div>

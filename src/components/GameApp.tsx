@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { syncCloud } from "@/game/cloud";
 import { Game, type GameMode, type UiSnapshot } from "@/game/game";
 import { TEAM_COLORS, TEAM_NAMES } from "@/game/bomb";
 import { CHEATS, type CheatId } from "@/game/engine";
 import { DEFAULT_LOADOUT, SLOTS, SLOT_LABEL, FIRE_LABEL, getWeapon, loadWeapons, validLoadout, weaponsInSlot, type Loadout, type WeaponSlot } from "@/game/weapons";
-import { CLASSIC_ID, bombReady, getSelectedMapId, loadMaps, selectedMap, setSelectedMapId, type MapDef } from "@/game/maps";
+import { CLASSIC_ID, bombReady, allMaps, getSelectedMapId, selectedMap, setSelectedMapId, type MapDef } from "@/game/maps";
 import MapEditor from "@/components/MapEditor";
 import WeaponEditor from "@/components/WeaponEditor";
 
@@ -14,8 +15,11 @@ function randomCode() {
 export default function GameApp() {
   const [phase, setPhase] = useState<"lobby" | "game" | "maps" | "weapons">("lobby");
   useState(() => { loadWeapons(); }); // saved weapon edits, before anything reads the weapon list
-  const [maps, setMaps] = useState<MapDef[]>(() => loadMaps());
-  const [mapId, setMapId] = useState(() => (loadMaps().some((m) => m.id === getSelectedMapId()) ? getSelectedMapId() : CLASSIC_ID));
+  // shared weapons and maps from the cloud; if it can't be reached the game just uses what is on this device
+  useEffect(() => { void syncCloud().then((ok) => { if (ok) { setMaps(allMaps()); setCloudTick((n) => n + 1); } }); }, []);
+  const [, setCloudTick] = useState(0);
+  const [maps, setMaps] = useState<MapDef[]>(() => allMaps());
+  const [mapId, setMapId] = useState(() => (allMaps().some((m) => m.id === getSelectedMapId()) ? getSelectedMapId() : CLASSIC_ID));
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [bots, setBots] = useState(3);
@@ -44,7 +48,7 @@ export default function GameApp() {
 
   const leave = () => { gameRef.current?.destroy(); gameRef.current = null; setPhase("lobby"); };
 
-  if (phase === "maps") return <MapEditor onBack={() => { setMaps(loadMaps()); setPhase("lobby"); }} />;
+  if (phase === "maps") return <MapEditor onBack={() => { setMaps(allMaps()); setPhase("lobby"); }} />;
   if (phase === "weapons") return <WeaponEditor onBack={() => setPhase("lobby")} />;
   if (phase === "game" && gameRef.current) return <Arena game={gameRef.current} code={lobbyCode} error={error} onLeave={leave} />;
 
