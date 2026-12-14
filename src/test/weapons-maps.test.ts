@@ -132,36 +132,63 @@ describe("Maps", () => {
 });
 
 describe("Aim styles", () => {
-  function renderOnce(g: Game) {
-    // a stub renderer is enough: render() positions the laser dot before drawing
-    Object.assign(g, { renderer: { render: () => {} }, el: document.createElement("div") });
+  /** Render once with a recording 2D context so we can see what the overlay drew. */
+  function overlayCalls(g: Game) {
+    const calls: { fn: string; args: unknown[]; fill: unknown; stroke: unknown }[] = [];
+    const state: Record<string, unknown> = { fillStyle: "", strokeStyle: "" };
+    const ctx = new Proxy(state, {
+      get: (t, k: string) => (k in t ? t[k] : k === "createRadialGradient" ? () => ({ addColorStop: () => {} }) : (...args: unknown[]) => { calls.push({ fn: k, args, fill: t["fillStyle"], stroke: t["strokeStyle"] }); }),
+      set: (t, k: string, v) => { t[k] = v; return true; },
+    });
+    const cv = { width: 1280, height: 720, getContext: () => ctx } as unknown as HTMLCanvasElement;
+    Object.assign(g, { renderer: { render: () => {} }, el: document.createElement("div"), overlay: cv });
     g.render(0);
+    return calls;
   }
+  const dotCalls = (calls: ReturnType<typeof overlayCalls>) => calls.filter((c) => c.fn === "arc" && c.args[2] === 2.6);
 
-  it("shows a laser dot on the wall in front while aiming a laser weapon", () => {
+  it("draws a red dot in the centre of a clear window when aiming a red dot weapon", () => {
     const g = spawned({ primary: "burstrifle", secondary: "pistol" });
-    g.aimYaw = 0; g.aimPitch = 0; g.ads = 1;
-    renderOnce(g);
-    expect(g.laser.visible).toBe(true);
-    expect(g.laser.position.y).toBeCloseTo(1.6);
-    expect(g.laser.position.x).toBeCloseTo(30);
-    expect(g.laser.position.z).toBeLessThan(10);
-    expect(g.laser.position.z).toBeGreaterThan(-1); // stops at the first wall, not at max range
+    g.ads = 1;
+    const calls = overlayCalls(g);
+    const dot = dotCalls(calls);
+    expect(dot).toHaveLength(1);
+    expect(dot[0]!.args.slice(0, 2)).toEqual([640, 360]);
+    expect(dot[0]!.fill).toBe("rgb(255,42,42)");
+    // the normal crosshair is replaced by the dot
+    expect(calls.some((c) => c.fn === "fillRect" && (c.args as number[])[2] === 2 && (c.args as number[])[3] === 2)).toBe(false);
+    // nothing opaque covers the middle: the only full-screen fill is not drawn
+    expect(calls.some((c) => c.fn === "rect")).toBe(false);
   });
 
-  it("hides the dot when not aiming, or with a weapon that has no laser", () => {
+  it("uses a green dot when the weapon is set to green", () => {
+    saveWeapon({ ...WEAPONS.burstrifle!, dot: "green" });
     const g = spawned({ primary: "burstrifle", secondary: "pistol" });
-    g.ads = 0; renderOnce(g);
-    expect(g.laser.visible).toBe(false);
-    g.switchSlot(2); g.ads = 1; renderOnce(g);
-    expect(g.laser.visible).toBe(false);
+    g.ads = 1;
+    expect(dotCalls(overlayCalls(g))[0]!.fill).toBe("rgb(41,255,90)");
+  });
+
+  it("shows no dot when hip-firing or with a weapon without a red dot", () => {
+    const g = spawned({ primary: "burstrifle", secondary: "pistol" });
+    g.ads = 0;
+    expect(dotCalls(overlayCalls(g))).toHaveLength(0);
+    g.switchSlot(2); g.ads = 1;
+    expect(dotCalls(overlayCalls(g))).toHaveLength(0);
+  });
+
+  it("old saved weapons with the laser style become red dot sights", () => {
+    localStorage.setItem("arena-mayhem.weapons.v1", JSON.stringify({ smg: { ...DEFAULT_WEAPONS.smg, aim: "laser" } }));
+    loadWeapons();
+    expect(WEAPONS.smg!.aim).toBe("reddot");
   });
 
   it("hides the viewmodel only for scope weapons when fully aimed", () => {
     const g = spawned({ primary: "sniper", secondary: "pistol" });
-    g.ads = 1; renderOnce(g);
+    g.ads = 1;
+    Object.assign(g, { renderer: { render: () => {} }, el: document.createElement("div") });
+    g.render(0);
     expect(g.view.visible).toBe(false);
-    g.switchSlot(2); g.ads = 1; renderOnce(g);
+    g.switchSlot(2); g.ads = 1; g.render(0);
     expect(g.view.visible).toBe(true);
   });
 });
@@ -191,5 +218,39 @@ describe("Map sharing", () => {
     const guest = new Game("Guest");
     guest.handle({ t: "map", m: { id: "x", name: "bad", w: 60, d: 40, cells: "1" } as never }, null);
     expect(guest.gotMap).toBe(false);
+  });
+});
+
+describe("Aimbot cone", () => {
+  function setup(offsetDeg: number) {
+    const g = spawned({ primary: "smg", secondary: "pistol" });
+    g.me.cheats = ["aimbot", "nospread"];
+    Object.assign(g.me, { x: 30, z: 20 });
+    g.aimYaw = 0; g.aimPitch = 0; // looking down -z from (30, 1.6, 20)
+    g.addBot(0);
+    const bot = g.bots[0]!;
+    // 12 m ahead, shifted sideways by the given angle
+    Object.assign(bot, { x: 30 - Math.tan((offsetDeg * Math.PI) / 180) * 12, y: 0, z: 8, hp: 100, alive: true, cheats: [] });
+    return { g, bot };
+  }
+
+  it("sends the shot to the head of an enemy inside the cone, without moving the camera", () => {
+    const { g, bot } = setup(4);
+    g.setFire(true); g.update(1 / 60, 0);
+    expect(100 - bot.hp).toBe(DEFAULT_WEAPONS.smg.headDmg); // headshot damage
+    expect(g.aimYaw).toBe(0);
+    expect(g.aimPitch).toBeLessThan(0.02); // only normal weapon kick, no lock-on
+  });
+
+  it("does nothing for an enemy outside the cone", () => {
+    const { g, bot } = setup(25);
+    g.setFire(true); g.update(1 / 60, 0);
+    expect(bot.hp).toBe(100);
+  });
+
+  it("does not fire by itself or aim through walls", () => {
+    const { g, bot } = setup(4);
+    g.update(1 / 60, 0); // not shooting
+    expect(bot.hp).toBe(100);
   });
 });

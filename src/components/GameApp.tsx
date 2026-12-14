@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Game, type UiSnapshot } from "@/game/game";
+import { Game, type GameMode, type UiSnapshot } from "@/game/game";
+import { TEAM_COLORS, TEAM_NAMES } from "@/game/bomb";
 import { CHEATS, type CheatId } from "@/game/engine";
 import { DEFAULT_LOADOUT, SLOTS, SLOT_LABEL, FIRE_LABEL, getWeapon, loadWeapons, validLoadout, weaponsInSlot, type Loadout, type WeaponSlot } from "@/game/weapons";
-import { CLASSIC_ID, getSelectedMapId, loadMaps, selectedMap, setSelectedMapId, type MapDef } from "@/game/maps";
+import { CLASSIC_ID, bombReady, getSelectedMapId, loadMaps, selectedMap, setSelectedMapId, type MapDef } from "@/game/maps";
 import MapEditor from "@/components/MapEditor";
 import WeaponEditor from "@/components/WeaponEditor";
 
@@ -18,6 +19,7 @@ export default function GameApp() {
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [bots, setBots] = useState(3);
+  const [gameMode, setGameMode] = useState<GameMode>("ffa");
   const [error, setError] = useState("");
   const gameRef = useRef<Game | null>(null);
   const [lobbyCode, setLobbyCode] = useState("");
@@ -27,11 +29,16 @@ export default function GameApp() {
     const c = mode === "host" ? randomCode() : code.trim().toUpperCase();
     if (mode === "join" && c.length < 3) { setError("Enter a lobby code"); return; }
     const g = new Game(name.trim() || "Player" + Math.floor(Math.random() * 999));
-    if (mode === "host") g.setMap(selectedMap()); // joiners receive the host's map instead
+    if (mode === "host") {
+      const def = selectedMap();
+      if (gameMode === "bomb" && !bombReady(def)) { setError("Pick a map with bomb spawns and zones for bomb mode"); return; }
+      g.setMap(def); // joiners receive the host's map and mode instead
+      g.setMode(gameMode);
+    }
     g.onError = (e) => setError(e);
     gameRef.current = g;
     setLobbyCode(c);
-    void g.start(mode, c, mode === "host" ? bots : 0);
+    void g.start(mode, c, mode === "host" && gameMode === "ffa" ? bots : 0);
     setPhase("game");
   };
 
@@ -53,11 +60,29 @@ export default function GameApp() {
             <input value={name} onChange={(e) => setName(e.target.value.slice(0, 16))} placeholder="Your name"
               className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 outline-hidden focus:border-primary" />
           </label>
+          <label className="block">
+            <span className="text-xs font-mono text-muted-foreground">GAME MODE WHEN YOU HOST</span>
+            <select value={gameMode} onChange={(e) => {
+              const m = e.target.value as GameMode; setGameMode(m);
+              const ok = m === "ffa" ? true : maps.some((x) => x.id === mapId && bombReady(x));
+              if (!ok) { const first = maps.find((x) => bombReady(x)); if (first) { setMapId(first.id); setSelectedMapId(first.id); } }
+            }} aria-label="Game mode"
+              className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2">
+              <option value="ffa">Free for all</option>
+              <option value="bomb">Bomb: plant and defuse (teams, no bots)</option>
+            </select>
+          </label>
           <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
-            <label className="block">
-              <span className="text-xs font-mono text-muted-foreground">BOTS IN YOUR LOBBY: {bots}</span>
-              <input type="range" min={0} max={6} value={bots} onChange={(e) => setBots(Number(e.target.value))} className="mt-2 w-full accent-[var(--primary)]" />
-            </label>
+            {gameMode === "ffa" ? (
+              <label className="block">
+                <span className="text-xs font-mono text-muted-foreground">BOTS IN YOUR LOBBY: {bots}</span>
+                <input type="range" min={0} max={6} value={bots} onChange={(e) => setBots(Number(e.target.value))} className="mt-2 w-full accent-[var(--primary)]" />
+              </label>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {bombReady(selectedMap()) ? "Teams are balanced automatically and swap sides every round." : "The chosen map needs bomb spawns, disarm spawns and a zone (map editor)."}
+              </p>
+            )}
             <button onClick={() => begin("host")} className="rounded-md bg-primary px-5 py-2 font-bold text-primary-foreground hover:brightness-110">Create lobby</button>
           </div>
           <div className="flex items-center gap-3 text-xs text-muted-foreground"><div className="h-px flex-1 bg-border" />OR<div className="h-px flex-1 bg-border" /></div>
@@ -71,7 +96,7 @@ export default function GameApp() {
             <select value={mapId} onChange={(e) => { setMapId(e.target.value); setSelectedMapId(e.target.value); }}
               className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2">
               <option value={CLASSIC_ID}>Classic arena</option>
-              {maps.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              {maps.filter((m) => gameMode === "ffa" || bombReady(m)).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
           </label>
           {error && <p className="text-sm text-destructive">{error}</p>}
@@ -126,7 +151,10 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
   }, [game]);
 
   const W = getWeapon(snap.me.weapon);
-  const canSpawn = !snap.me.alive && (snap.me.deaths === 0 || snap.deadFor > 2);
+  const bomb = snap.bomb;
+  // in bomb mode the game spawns you by itself at every round start with whatever is picked here
+  useEffect(() => { game.bombGear = { loadout: validLoadout(loadout), cheats }; }, [game, loadout, cheats]);
+  const canSpawn = !bomb && !snap.me.alive && (snap.me.deaths === 0 || snap.deadFor > 2);
   const toggle = (c: CheatId) => setCheats((p) => (p.includes(c) ? p.filter((x) => x !== c) : [...p, c]));
 
   return (
@@ -145,6 +173,46 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
         <div className="rounded bg-card/80 px-2 py-1 w-fit">{snap.status} · {snap.players.length} in match</div>
         {error && <div className="rounded bg-destructive/80 px-2 py-1 w-fit">{error}</div>}
       </div>
+      {bomb && (
+        <div className="pointer-events-none absolute inset-x-0 top-3 flex flex-col items-center gap-1 font-mono">
+          <div className="flex items-center gap-3 rounded bg-card/85 px-4 py-1.5">
+            <span className="font-bold" style={{ color: TEAM_COLORS[0] }}>{TEAM_NAMES[0]} {bomb.scores[0]}</span>
+            <span className="font-display text-2xl font-bold tabular-nums" style={{ color: bomb.phase === "planted" ? "#ff4040" : undefined }}>
+              {bomb.waiting ? "--" : `${Math.floor(bomb.left / 60)}:${String(Math.floor(bomb.left % 60)).padStart(2, "0")}`}
+            </span>
+            <span className="font-bold" style={{ color: TEAM_COLORS[1] }}>{bomb.scores[1]} {TEAM_NAMES[1]}</span>
+          </div>
+          <div className="rounded bg-card/85 px-3 py-0.5 text-xs">
+            {bomb.waiting ? "Waiting for players on both teams"
+              : bomb.phase === "freeze" ? `Round ${bomb.roundNo} · get ready`
+              : bomb.phase === "planted" ? `BOMB PLANTED AT ${bomb.planted}`
+              : bomb.phase === "ended" ? "" : `Round ${bomb.roundNo}`}
+            {bomb.role && !bomb.waiting && bomb.phase !== "ended" && <span className="ml-2 text-primary">{bomb.role === "bomb" ? "You plant the bomb" : "You defend"}</span>}
+          </div>
+          {bomb.phase === "ended" && (
+            <div className="rounded bg-card/90 px-6 py-3 text-center">
+              <div className="font-display text-3xl font-bold" style={{ color: bomb.winner === -1 ? undefined : TEAM_COLORS[bomb.winner] }}>
+                {bomb.matchOver ? `${bomb.winner === -1 ? "" : TEAM_NAMES[bomb.winner]} win the match` : `${bomb.winner === -1 ? "" : TEAM_NAMES[bomb.winner]} win the round`}
+              </div>
+              <div className="text-xs text-muted-foreground">{bomb.reason}</div>
+            </div>
+          )}
+        </div>
+      )}
+      {bomb && snap.me.alive && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-28 flex flex-col items-center gap-2 font-mono text-sm">
+          {bomb.channel ? (
+            <>
+              <div>{bomb.channel.kind === "plant" ? "Planting..." : "Defusing..."}</div>
+              <div className="h-2 w-56 rounded bg-muted"><div className="h-full rounded bg-primary" style={{ width: `${Math.min(100, bomb.channel.p * 100)}%` }} /></div>
+            </>
+          ) : bomb.carrier && bomb.phase === "live" ? (
+            <div className="rounded bg-card/85 px-3 py-1">{bomb.zone ? `Hold E to plant at ${bomb.zone}` : "You carry the bomb: reach a zone (A, B...)"}</div>
+          ) : bomb.phase === "planted" && bomb.role === "disarm" ? (
+            <div className="rounded bg-card/85 px-3 py-1">Stand next to the bomb and hold E to defuse</div>
+          ) : null}
+        </div>
+      )}
       <div className="pointer-events-none absolute right-4 top-4 space-y-1 text-right font-mono text-xs">
         {snap.feed.map((f, i) => <div key={i + f.text} className="rounded bg-card/80 px-2 py-1">{f.text}</div>)}
       </div>
@@ -178,7 +246,7 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
           <div className="mb-2 font-mono text-xs text-muted-foreground">SCOREBOARD</div>
           {snap.players.map((p) => (
             <div key={p.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 py-0.5">
-              <span className="truncate"><span className="mr-2 inline-block h-2.5 w-2.5 rounded-full" style={{ background: p.color }} />{p.name}{p.id === snap.me.id ? " (you)" : ""}{p.bot ? " [bot]" : ""}
+              <span className="truncate"><span className="mr-2 inline-block h-2.5 w-2.5 rounded-full" style={{ background: p.team != null ? TEAM_COLORS[p.team] : p.color }} />{p.name}{p.id === snap.me.id ? " (you)" : ""}{p.bot ? " [bot]" : ""}
                 {p.cheats.length > 0 && <span className="ml-1 text-[10px] text-destructive">{p.cheats.length} hacks</span>}</span>
               <span className="font-mono">{p.kills} / {p.deaths}</span>
             </div>
@@ -187,7 +255,7 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
       )}
       {!snap.me.alive && (
         <div className="absolute inset-y-0 left-0 flex w-full max-w-xl flex-col overflow-y-auto bg-background/90 p-6 backdrop-blur-sm">
-          <h2 className="font-display text-4xl font-bold">{snap.me.deaths === 0 ? "Gear up" : <span className="text-destructive">You died</span>}</h2>
+          <h2 className="font-display text-4xl font-bold">{bomb ? (snap.me.deaths === 0 ? "Gear up" : <span className="text-destructive">Out for this round</span>) : snap.me.deaths === 0 ? "Gear up" : <span className="text-destructive">You died</span>}</h2>
           {(["primary", "secondary"] as WeaponSlot[]).map((slot) => (
             <div key={slot}>
               <h3 className="mt-5 font-mono text-xs tracking-widest text-muted-foreground">{SLOT_LABEL[slot].toUpperCase()} · KEY {slot === "primary" ? 1 : 2}</h3>
@@ -223,10 +291,16 @@ function Arena({ game, code, error, onLeave }: { game: Game; code: string; error
               );
             })}
           </div>
-          <button disabled={!canSpawn} onClick={() => game.spawn(validLoadout(loadout), cheats)}
-            className="mt-6 rounded-md bg-primary py-3 font-display text-xl font-bold text-primary-foreground disabled:opacity-40">
-            {canSpawn ? "Spawn" : `Respawn in ${Math.max(0, 2 - snap.deadFor).toFixed(1)}s`}
-          </button>
+          {bomb ? (
+            <p className="mt-6 rounded-md border border-border py-3 text-center font-mono text-sm text-muted-foreground">
+              {bomb.waiting ? "Waiting for players on both teams..." : "You spawn automatically when the next round starts with this gear."}
+            </p>
+          ) : (
+            <button disabled={!canSpawn} onClick={() => game.spawn(validLoadout(loadout), cheats)}
+              className="mt-6 rounded-md bg-primary py-3 font-display text-xl font-bold text-primary-foreground disabled:opacity-40">
+              {canSpawn ? "Spawn" : `Respawn in ${Math.max(0, 2 - snap.deadFor).toFixed(1)}s`}
+            </button>
+          )}
         </div>
       )}
     </div>
