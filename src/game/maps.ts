@@ -8,8 +8,24 @@ export const CLASSIC_ID = "classic";
 export const HIGH_H = 3, LOW_H = 1.1, AUTO_H = 5; // low walls can be jumped, high ones cannot
 const COL_AUTO = 0x6b6f76, COL_HIGH = 0x4f5a63, COL_LOW = 0x8a6a45;
 
+export type Cell2 = { x: number; z: number };
+/** A bomb zone, in whole cells. Its letter is its position in the list (A, B, C...), so deleting one renames the rest. */
+export type Zone = { x: number; z: number; w: number; d: number };
+/** Bomb mode setup. Times are in seconds. */
+export type BombConfig = {
+  bombSpawns: Cell2[]; disarmSpawns: Cell2[]; zones: Zone[];
+  /** how long the bomb team has to plant once the round is live */
+  plantWindow: number;
+  /** how long after planting until it explodes */
+  fuse: number;
+};
+export const MAX_SPAWNS = 10, MAX_ZONES = 8;
+export const DEFAULT_PLANT_WINDOW = 90, DEFAULT_FUSE = 40;
+export const zoneLabel = (i: number) => String.fromCharCode(65 + i);
+export function blankBomb(): BombConfig { return { bombSpawns: [], disarmSpawns: [], zones: [], plantWindow: DEFAULT_PLANT_WINDOW, fuse: DEFAULT_FUSE }; }
+
 /** cells holds one digit per cell, row by row: 0 empty, 1 floor, 2 high wall, 3 low wall. */
-export type MapDef = { id: string; name: string; w: number; d: number; cells: string };
+export type MapDef = { id: string; name: string; w: number; d: number; cells: string; bomb?: BombConfig };
 
 export function blankMap(name = "New map"): MapDef {
   return { id: "map-" + Math.random().toString(36).slice(2, 8), name, w: MAP_COLS, d: MAP_ROWS, cells: "0".repeat(MAP_COLS * MAP_ROWS) };
@@ -72,12 +88,22 @@ export function compileMap(m: MapDef): CompiledMap {
   return { w, d, boxes, floors, spawns };
 }
 
+/** What a map still needs before it can be played in bomb mode (empty = ready). */
+export function bombMissing(m: MapDef | null): string[] {
+  const b = m?.bomb, out: string[] = [];
+  if (!b || b.bombSpawns.length === 0) out.push("a bomb team spawn");
+  if (!b || b.disarmSpawns.length === 0) out.push("a disarm team spawn");
+  if (!b || b.zones.length === 0) out.push("at least one zone");
+  return out;
+}
+export function bombReady(m: MapDef | null): m is MapDef & { bomb: BombConfig } { return bombMissing(m).length === 0; }
+
 /** A map needs at least one plain floor cell to spawn on. */
 export function mapIsPlayable(m: MapDef): boolean { return parseCells(m).some((v) => v === CELL_FLOOR); }
 
 /** Same map content (ignores the name), used to skip rebuilding when a host sends the map again. */
 export function sameMap(a: MapDef | null, b: MapDef | null): boolean {
-  return a === b || (!!a && !!b && a.id === b.id && a.cells === b.cells && a.w === b.w && a.d === b.d);
+  return a === b || (!!a && !!b && a.id === b.id && a.cells === b.cells && a.w === b.w && a.d === b.d && JSON.stringify(a.bomb ?? null) === JSON.stringify(b.bomb ?? null));
 }
 
 /** Validate a map that came over the network or from storage. */
@@ -89,7 +115,34 @@ export function cleanMap(raw: unknown): MapDef | null {
   if (typeof w !== "number" || typeof d !== "number" || !Number.isInteger(w) || !Number.isInteger(d) || w < 4 || d < 4 || w > 120 || d > 120) return null;
   if (r.cells.length !== w * d) return null;
   const m: MapDef = { id: r.id.slice(0, 40), name: (typeof r.name === "string" && r.name.trim() ? r.name.trim() : "Map").slice(0, 32), w, d, cells: r.cells };
+  const bomb = cleanBomb(r.bomb, w, d);
+  if (bomb) m.bomb = bomb;
   return mapIsPlayable(m) ? m : null;
+}
+
+const clampNum = (v: unknown, lo: number, hi: number, d: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+const cellOf = (v: unknown, w: number, d: number): Cell2 | null => {
+  if (!v || typeof v !== "object") return null;
+  const { x, z } = v as Partial<Cell2>;
+  if (typeof x !== "number" || typeof z !== "number" || !Number.isInteger(x) || !Number.isInteger(z) || x < 0 || z < 0 || x >= w || z >= d) return null;
+  return { x, z };
+};
+
+/** Validate the bomb part of a map from the network or storage; anything unusable is dropped. */
+export function cleanBomb(raw: unknown, w: number, d: number): BombConfig | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Partial<BombConfig>;
+  const spawns = (v: unknown) => (Array.isArray(v) ? v.map((c) => cellOf(c, w, d)).filter((c): c is Cell2 => !!c).slice(0, MAX_SPAWNS) : []);
+  const zones: Zone[] = [];
+  if (Array.isArray(r.zones)) for (const z of r.zones.slice(0, MAX_ZONES)) {
+    const a = cellOf(z, w, d), zz = z as Partial<Zone>;
+    if (!a || typeof zz.w !== "number" || typeof zz.d !== "number" || !Number.isInteger(zz.w) || !Number.isInteger(zz.d) || zz.w < 1 || zz.d < 1) continue;
+    zones.push({ x: a.x, z: a.z, w: Math.min(zz.w, w - a.x), d: Math.min(zz.d, d - a.z) });
+  }
+  return {
+    bombSpawns: spawns(r.bombSpawns), disarmSpawns: spawns(r.disarmSpawns), zones,
+    plantWindow: clampNum(r.plantWindow, 10, 600, DEFAULT_PLANT_WINDOW), fuse: clampNum(r.fuse, 5, 180, DEFAULT_FUSE),
+  };
 }
 
 // ---------- persistence ----------

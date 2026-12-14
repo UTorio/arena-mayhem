@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-  AIM_LABEL, FIRE_LABEL, SLOT_LABEL, WEAPONS, isBuiltin, newCustomWeapon, removeWeapon, saveWeapon, weaponsInSlot,
+  AIM_LABEL, DOT_LABEL, FIRE_LABEL, SLOT_LABEL, WEAPONS, isBuiltin, newCustomWeapon, removeWeapon, saveWeapon, weaponsInSlot,
   type AimStyle, type FireMode, type Weapon, type WeaponSlot,
 } from "@/game/weapons";
 
@@ -39,6 +39,7 @@ const FIELDS: { title: string; fields: Field[] }[] = [
   ] },
   { title: "Aiming and handling", fields: [
     { kind: "sel", key: "aim", label: "Right click", options: Object.entries(AIM_LABEL), show: gun },
+    { kind: "sel", key: "dot", label: "Dot colour", options: Object.entries(DOT_LABEL), show: (w) => gun(w) && w.aim === "reddot" },
     { kind: "num", key: "zoom", label: "Zoom", min: 1, max: 8, step: 0.05, unit: "x", show: gun },
     { kind: "num", key: "slow", label: "Speed reduction while held", min: 0, max: 90, step: 1, unit: "%" },
   ] },

@@ -5,7 +5,11 @@ import {
   applyMap, collide, computeSpread, damageAt, floorAt, getWeapon, lineOfSight, randomSpawn, rayPlayer, rayWorld, spinbotYaw, weaponSpeed,
 } from "./engine";
 import { DEFAULT_LOADOUT, SLOTS, validLoadout } from "./weapons";
-import { type MapDef, cleanMap, compileMap, sameMap } from "./maps";
+import { type MapDef, bombReady, cleanMap, compileMap, sameMap } from "./maps";
+import {
+  DEFUSE_RANGE, DEFUSE_TIME, PLANT_TIME, Referee, TEAM_COLORS, cleanRound, zoneIndexAt,
+  type RoundMsg, type Team,
+} from "./bomb";
 import type { DataConnection, Peer as PeerT } from "peerjs";
 
 export type PState = {
@@ -19,14 +23,31 @@ type Msg =
   | { t: "hit"; target: string; from: string; dmg: number; w: WeaponId }
   | { t: "kill"; killer: string; victim: string; w: WeaponId; wn?: string; head: boolean }
   | { t: "hello" }
-  | { t: "map"; m: MapDef | null }
+  | { t: "map"; m: MapDef | null; mode?: GameMode }
+  | { t: "round"; r: RoundMsg }
+  | { t: "plant"; by: string; zone: number; x: number; z: number }
+  | { t: "defuse"; by: string }
   | { t: "leave"; id: string };
 type Bot = PState & { tx: number; tz: number; cool: number; respawn: number };
 type Avatar = { g: THREE.Group; mats: THREE.MeshStandardMaterial[] };
 
+export type GameMode = "ffa" | "bomb";
+/** Half-angle of the invisible Aimbot cone around where you point. */
+export const AIMBOT_CONE = (7 * Math.PI) / 180;
+
+export type BombUi = {
+  phase: RoundMsg["phase"]; left: number; scores: [number, number]; roundNo: number;
+  team: Team | null; role: "bomb" | "disarm" | null; bombTeam: Team;
+  /** I carry the bomb */ carrier: boolean;
+  /** letter of the zone I am standing in, if any */ zone: string | null;
+  channel: { kind: "plant" | "defuse"; p: number } | null;
+  planted: string | null; winner: Team | -1; reason: string; matchOver: boolean; waiting: boolean;
+};
+
 export type UiSnapshot = {
+  bomb: BombUi | null;
   me: PState; ammo: number; reloading: boolean; deadFor: number;
-  players: PState[]; feed: { text: string; t: number }[]; peers: number; status: string; locked: boolean;
+  players: (PState & { team?: Team | null })[]; feed: { text: string; t: number }[]; peers: number; status: string; locked: boolean;
   loadout: Loadout; slot: WeaponSlot;
 };
 
@@ -51,6 +72,14 @@ export class Game {
   ads = 0; bloom = 0; spread = 0;
   slot: WeaponSlot = "secondary"; loadout: Loadout = { ...DEFAULT_LOADOUT };
   ammoBy: Record<WeaponSlot, number> = { primary: 0, secondary: 0, knife: 0 }; burstLeft = 0;
+  mode: GameMode = "ffa"; teams = new Map<string, 0 | 1>();
+  /** bomb mode: the rules (host only), the last round state we heard, and when we heard it */
+  ref: Referee | null = null; round: RoundMsg | null = null; roundAt = 0; lastRoundN = 0; lastRoundSent = 0; lastRoundSig = "";
+  /** what to spawn with at the start of each bomb round (set by the UI) */
+  bombGear: { loadout: Partial<Loadout>; cheats: CheatId[] } = { loadout: {}, cheats: [] };
+  channel: { kind: "plant" | "defuse"; p: number } | null = null;
+  pendingAction: { msg: Msg; phase: RoundMsg["phase"]; next: number; until: number } | null = null;
+  bombMesh: THREE.Group | null = null;
   mapDef: MapDef | null = null; gotMap = false; helloTimer: ReturnType<typeof setInterval> | null = null;
   ammo = 12; reloadT = 0; cool = 0; deadAt = 0; hitT = 0; hurtT = 0; headHit = false; flashT = 0;
   feed: { text: string; t: number }[] = [];
@@ -68,7 +97,6 @@ export class Game {
   viewWeapon: WeaponId | null = null;
   flash: THREE.Mesh;
   mapGroup = new THREE.Group();
-  laser: THREE.Mesh;
 
   constructor(name: string) {
     const id = Math.random().toString(36).slice(2, 10);
@@ -78,8 +106,6 @@ export class Game {
     };
     this.camera.rotation.order = "YXZ";
     this.flash = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffd27a }));
-    this.laser = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff2020 }));
-    this.laser.visible = false;
     this.buildWorld();
   }
 
@@ -89,7 +115,7 @@ export class Game {
     s.fog = new THREE.Fog(0xa9c4d6, 30, 110);
     s.add(new THREE.HemisphereLight(0xdfeeff, 0x4a3f33, 1.4));
     const sun = new THREE.DirectionalLight(0xfff1d6, 2.2); sun.position.set(20, 40, 10); s.add(sun);
-    s.add(this.mapGroup, this.laser);
+    s.add(this.mapGroup);
     this.buildMap();
     this.camera.add(this.view); s.add(this.camera);
   }
@@ -121,7 +147,36 @@ export class Game {
       const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x2b2f35 }));
       e.position.copy(m.position); g.add(e);
     }
+    // bomb zones: a yellow patch on the floor and a big letter floating above it
+    const cfg = this.bombCfg();
+    cfg?.zones.forEach((z, i) => {
+      const patch = new THREE.Mesh(new THREE.PlaneGeometry(z.w, z.d), new THREE.MeshBasicMaterial({ color: 0xffd60a, transparent: true, opacity: 0.28, depthWrite: false }));
+      patch.rotation.x = -Math.PI / 2; patch.position.set(z.x + z.w / 2, 0.02, z.z + z.d / 2); g.add(patch);
+      const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(z.w, z.d)), new THREE.LineBasicMaterial({ color: 0xffd60a }));
+      edge.rotation.x = -Math.PI / 2; edge.position.set(z.x + z.w / 2, 0.03, z.z + z.d / 2); g.add(edge);
+      if (typeof document !== "undefined") {
+        const cv = document.createElement("canvas"); cv.width = cv.height = 128;
+        const c2 = cv.getContext("2d");
+        if (c2) {
+          c2.fillStyle = "#ffd60a"; c2.font = "bold 100px sans-serif"; c2.textAlign = "center"; c2.textBaseline = "middle";
+          c2.shadowColor = "#000"; c2.shadowBlur = 8; c2.fillText(String.fromCharCode(65 + i), 64, 70);
+          const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false }));
+          sp.scale.set(2.4, 2.4, 1); sp.position.set(z.x + z.w / 2, 2.6, z.z + z.d / 2); g.add(sp);
+        }
+      }
+    });
   }
+
+  /** Free for all or bomb mode. Joiners get this from the host together with the map. */
+  setMode(mode: GameMode) {
+    if (mode === this.mode) return;
+    this.mode = mode; this.ref = null; this.round = null; this.lastRoundN = 0; this.channel = null;
+    if (mode === "ffa") this.teams.clear();
+    this.buildMap();
+  }
+
+  /** Bomb setup of the current map, when we are in bomb mode and the map has one. */
+  bombCfg() { return this.mode === "bomb" && bombReady(this.mapDef) ? this.mapDef.bomb : null; }
 
   /** Play on a map (null = classic arena). Joiners get this from the host. */
   setMap(def: MapDef | null) {
@@ -154,6 +209,15 @@ export class Game {
     if (W.aim === "scope") {
       const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.25, 12), metal); scope.rotation.x = Math.PI / 2; scope.position.set(0, 0.08, -0.3);
       this.view.add(scope);
+    }
+    if (W.aim === "reddot") {
+      // small open sight on top of the weapon: dark frame, clear glass, one glowing dot
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.035, 0.04), metal); frame.position.set(0, 0.075, -W.len * 0.55);
+      const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.036, 0.024), new THREE.MeshBasicMaterial({ color: 0x9fd4ff, transparent: true, opacity: 0.18, side: THREE.DoubleSide }));
+      glass.position.set(0, 0.078, -W.len * 0.55 + 0.021);
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 8, 6), new THREE.MeshBasicMaterial({ color: W.dot === "green" ? 0x29ff5a : 0xff2a2a }));
+      dot.position.set(0, 0.078, -W.len * 0.55 + 0.024);
+      this.view.add(frame, glass, dot);
     }
     this.flash.position.set(0, 0, -W.len - 0.2); this.flash.visible = false; this.view.add(this.flash);
     this.viewWeapon = wid;
@@ -209,6 +273,7 @@ export class Game {
   }
 
   addBot(i: number) {
+    if (this.mode === "bomb") return; // bomb mode is players only
     const names = ["xX_Bot_Xx", "AimLord", "SpinDoctor", "WallBanger", "N00bSlayer", "Hacker9000"];
     const p = randomSpawn();
     this.bots.push({
@@ -225,8 +290,18 @@ export class Game {
   }
 
   handle(m: Msg, from: DataConnection | null) {
-    if (m.t === "hello") { if (this.isHost && from?.open) from.send({ t: "map", m: this.mapDef }); return; }
-    if (m.t === "map") { if (!this.isHost) { const def = m.m === null ? null : cleanMap(m.m); if (m.m === null || def) { this.setMap(def); this.stopHello(); } } return; }
+    if (m.t === "hello") { if (this.isHost && from?.open) from.send({ t: "map", m: this.mapDef, mode: this.mode }); return; }
+    if (m.t === "map") {
+      if (!this.isHost) {
+        const def = m.m === null ? null : cleanMap(m.m);
+        if (m.m === null || def) { this.setMap(def); this.setMode(m.mode === "bomb" && bombReady(def) ? "bomb" : "ffa"); this.stopHello(); }
+      }
+      return;
+    }
+    // bomb mode control messages go to the referee (the host) or to the display (everyone else); they are not relayed
+    if (m.t === "round") { if (!this.isHost && this.mode === "bomb") { const r = cleanRound(m.r); if (r) this.applyRound(r, performance.now()); } return; }
+    if (m.t === "plant") { if (this.isHost) this.ref?.planted(m.by, m.zone, m.x, m.z, performance.now()); return; }
+    if (m.t === "defuse") { if (this.isHost) this.ref?.defused(m.by, performance.now()); return; }
     if (this.isHost && from) for (const c of this.conns) if (c !== from && c.open) c.send(m);
     if (m.t === "state") {
       if (m.s.id === this.me.id) return;
@@ -279,7 +354,9 @@ export class Game {
 
   /** Spawn with a full loadout, or with one weapon id (it goes in its own slot and starts in hand). */
   spawn(sel: WeaponId | Partial<Loadout>, cheats: CheatId[]) {
-    const p = randomSpawn();
+    const team = this.teamOf(this.me.id), cfg = this.bombCfg();
+    if (cfg && team !== null) this.me.color = TEAM_COLORS[team];
+    const p = cfg && team !== null && this.round ? this.teamSpawn(cfg, team) : randomSpawn();
     if (typeof sel === "string") {
       const slot = getWeapon(sel).slot;
       this.loadout = validLoadout({ ...this.loadout, ...(slot === "knife" ? {} : { [slot]: sel }) });
@@ -289,7 +366,9 @@ export class Game {
     const weapon = this.loadout[this.slot];
     Object.assign(this.me, { x: p.x, y: 0, z: p.z, hp: 100, alive: true, weapon, cheats });
     this.vel = { x: 0, y: 0, z: 0 }; this.bloom = 0; this.ads = 0; this.burstLeft = 0; this.fireQueued = false; this.jumpQueued = false;
-    this.aimYaw = Math.atan2(p.x - MAP_W / 2, p.z - MAP_D / 2); this.aimPitch = 0;
+    const z0 = cfg?.zones[0], fx = z0 ? z0.x + z0.w / 2 : MAP_W / 2, fz = z0 ? z0.z + z0.d / 2 : MAP_D / 2; // bomb rounds start facing a zone
+    this.aimYaw = Math.atan2(p.x - fx, p.z - fz); this.aimPitch = 0;
+    this.channel = null;
     this.ammo = this.ammoBy[this.slot]; this.reloadT = 0; this.cool = 0.3;
     this.buildViewmodel(weapon);
     this.el?.requestPointerLock();
@@ -306,6 +385,86 @@ export class Game {
     this.cool = 0.35; // draw time
     this.bloom = 0;
     this.buildViewmodel(id);
+  }
+
+  /** A spawn point of this round's role (bomb or disarm side), with a little spread so nobody stacks. */
+  teamSpawn(cfg: NonNullable<ReturnType<Game["bombCfg"]>>, team: Team): { x: number; z: number } {
+    const list = this.round && team === this.round.bombTeam ? cfg.bombSpawns : cfg.disarmSpawns;
+    const base = list[Math.floor(Math.random() * list.length)] ?? { x: 1, z: 1 };
+    for (let i = 0; i < 12; i++) {
+      const x = base.x + 0.5 + (i ? (Math.random() - 0.5) * 2.4 : 0), z = base.z + 0.5 + (i ? (Math.random() - 0.5) * 2.4 : 0);
+      const c = collide(x, z, 0);
+      if (Math.abs(c.x - x) < 0.01 && Math.abs(c.z - z) < 0.01) return { x, z };
+    }
+    return { x: base.x + 0.5, z: base.z + 0.5 };
+  }
+
+  /** Hear the host's round state (the host feeds its own referee through here too). */
+  applyRound(r: RoundMsg, now: number) {
+    const prevPhase = this.round?.phase;
+    this.round = r; this.roundAt = now;
+    this.teams = new Map(r.teams);
+    if (this.pendingAction && r.phase !== this.pendingAction.phase) this.pendingAction = null; // the host took our report
+    if (r.n !== this.lastRoundN) {
+      this.lastRoundN = r.n;
+      // a new round: everyone gets spawned. (A round we hear about late, past the first seconds, we sit out.)
+      if (r.phase === "freeze" || (r.phase === "live" && r.age < 3)) this.beginRound();
+    }
+    if (prevPhase !== r.phase && r.phase === "ended") { this.channel = null; this.burstLeft = 0; }
+  }
+
+  /** Spawn for the new round with the gear picked in the menu. */
+  beginRound() {
+    if (this.mode !== "bomb" || this.teamOf(this.me.id) === null) return;
+    this.spawn(this.bombGear.loadout, this.bombGear.cheats);
+  }
+
+  /** Index of the bomb zone I'm in (-1 when none). */
+  myZone(): number { const c = this.bombCfg(); return c ? zoneIndexAt(c, this.me.x, this.me.z) : -1; }
+
+  /** Hold E to plant (bomb carrier inside a zone) or to defuse (defender next to the planted bomb). */
+  updateChannel(dt: number, now: number) {
+    const r = this.round, me = this.me;
+    let want: "plant" | "defuse" | null = null;
+    if (r && me.alive && this.keys.has("e")) {
+      const mine = this.teamOf(me.id);
+      if (r.phase === "live" && r.carrier === me.id && mine === r.bombTeam && this.myZone() >= 0) want = "plant";
+      else if (r.phase === "planted" && r.bomb && mine !== null && mine !== r.bombTeam && Math.hypot(me.x - r.bomb.x, me.z - r.bomb.z) <= DEFUSE_RANGE) want = "defuse";
+    }
+    if (!want) { this.channel = null; return; }
+    if (this.channel?.kind !== want) this.channel = { kind: want, p: 0 };
+    this.channel.p += dt / (want === "plant" ? PLANT_TIME : DEFUSE_TIME);
+    if (this.channel.p < 1) return;
+    this.channel = null;
+    const msg: Msg = want === "plant" ? { t: "plant", by: me.id, zone: this.myZone(), x: me.x, z: me.z } : { t: "defuse", by: me.id };
+    this.report(msg, r!.phase, now);
+  }
+
+  /** Tell the referee. The data channel can drop messages, so a client repeats the report until the round state moves on. */
+  report(msg: Msg, phase: RoundMsg["phase"], now: number) {
+    if (this.isHost) {
+      if (msg.t === "plant") this.ref?.planted(msg.by, msg.zone, msg.x, msg.z, now);
+      else if (msg.t === "defuse") this.ref?.defused(msg.by, now);
+      return;
+    }
+    this.send(msg);
+    this.pendingAction = { msg, phase, next: now + 300, until: now + 3000 };
+  }
+
+  /** Host only: run the rules and tell everyone. */
+  hostRound(now: number) {
+    const cfg = this.bombCfg();
+    if (!cfg) return;
+    this.ref ??= new Referee(cfg);
+    const players = [{ id: this.me.id, alive: this.me.alive }, ...[...this.remotes.values()].map((r) => ({ id: r.id, alive: r.alive }))];
+    this.ref.tick(now, players);
+    const msg = this.ref.message(now);
+    const sig = [msg.n, msg.phase, msg.carrier, msg.bomb?.zone, msg.winner, msg.scores.join(), msg.teams.join()].join("|");
+    this.applyRound(msg, now);
+    if (sig !== this.lastRoundSig || now - this.lastRoundSent > 250) {
+      this.lastRoundSig = sig; this.lastRoundSent = now;
+      this.send({ t: "round", r: msg });
+    }
   }
 
   /** Mouse button 1 went down or up. Single and burst weapons need a fresh click for every trigger pull. */
@@ -332,12 +491,37 @@ export class Game {
 
   eye(p: PState): V3 { return { x: p.x, y: p.y + EYE, z: p.z }; }
 
+  /** Team of a player in bomb mode (the host's assignment), or null in free for all. */
+  teamOf(id: string): 0 | 1 | null { return this.mode === "bomb" ? this.teams.get(id) ?? null : null; }
+  isAlly(p: PState): boolean { const t = this.teamOf(p.id); return t !== null && t === this.teamOf(this.me.id); }
+  /** Everyone you are allowed to hurt: all other players in free for all, only the other team in bomb mode. */
+  foes(): PState[] { return this.targets().filter((t) => !this.isAlly(t)); }
+
+  /**
+   * Aimbot: the enemy whose head is closest to where you point, if it is inside the invisible cone and visible.
+   * Returns the yaw/pitch that would hit that head; the camera is never moved.
+   */
+  aimbotSnap(eye: V3, yaw: number, pitch: number, range: number, ignoreWalls: boolean): { yaw: number; pitch: number } | null {
+    const fwd = { x: -Math.sin(yaw) * Math.cos(pitch), y: Math.sin(pitch), z: -Math.cos(yaw) * Math.cos(pitch) };
+    let best: { yaw: number; pitch: number } | null = null, bestAng = AIMBOT_CONE;
+    for (const t of this.foes()) {
+      const head = { x: t.x, y: t.y + 1.58, z: t.z };
+      const dx = head.x - eye.x, dy = head.y - eye.y, dz = head.z - eye.z, d = Math.hypot(dx, dy, dz);
+      if (d < 0.01 || d > range) continue;
+      const ang = Math.acos(Math.max(-1, Math.min(1, (fwd.x * dx + fwd.y * dy + fwd.z * dz) / d)));
+      if (ang > bestAng) continue;
+      if (!ignoreWalls && !lineOfSight(eye, head)) continue;
+      bestAng = ang; best = { yaw: Math.atan2(-dx, -dz), pitch: Math.atan2(dy, Math.hypot(dx, dz)) };
+    }
+    return best;
+  }
+
   /** Fire one trigger pull along (yaw, pitch) with a spread cone half-angle. */
   fire(shooter: PState, yaw: number, pitch: number, spread: number, ignoreWalls: boolean) {
     const W = getWeapon(shooter.weapon);
     const pierce = ignoreWalls || W.id === "railgun";
-    const all: PState[] = this.targets();
-    if (this.me.alive) all.push(this.me);
+    const all: PState[] = shooter === this.me ? this.foes() : this.targets();
+    if (this.me.alive && shooter !== this.me) all.push(this.me);
     const o = this.eye(shooter);
     for (let i = 0; i < W.pellets; i++) {
       const r = spread * Math.sqrt(Math.random()), th = Math.random() * Math.PI * 2;
@@ -383,13 +567,24 @@ export class Game {
       r.rx += (r.x - r.rx) * k; r.ry += (r.y - r.ry) * k; r.rz += (r.z - r.rz) * k;
       if (now - r.seen > 4000) this.remotes.delete(id);
     }
+    // bomb mode: the host runs the rules; everyone keeps still while the round is frozen
+    if (this.mode === "bomb") {
+      if (this.isHost) this.hostRound(now);
+      const pa = this.pendingAction;
+      if (pa) { if (now > pa.until) this.pendingAction = null; else if (now >= pa.next) { this.send(pa.msg); pa.next = now + 300; } }
+    }
+    const frozen = this.mode === "bomb" && this.round?.phase === "freeze";
     if (me.alive) {
+      if (this.mode === "bomb") this.updateChannel(dt, now);
       // aim-down-sights blend
       this.ads += ((this.adsDown ? 1 : 0) - this.ads) * Math.min(1, dt * 14);
       // movement relative to look direction
       let f = 0, s = 0;
-      if (this.keys.has("w")) f++; if (this.keys.has("s")) f--;
-      if (this.keys.has("d")) s++; if (this.keys.has("a")) s--;
+      if (!frozen) {
+        if (this.keys.has("w")) f++; if (this.keys.has("s")) f--;
+        if (this.keys.has("d")) s++; if (this.keys.has("a")) s--;
+      }
+      if (this.channel) { f = 0; s = 0; } // planting or defusing: stand still
       const len = Math.hypot(f, s) || 1;
       const sp = RUN_SPEED * weaponSpeed(W) * (this.has("speedhack") ? 2 : 1) * (1 - this.ads * 0.45);
       const sy = Math.sin(this.aimYaw), cy = Math.cos(this.aimYaw);
@@ -397,7 +592,7 @@ export class Game {
       const accel = this.grounded ? 14 : 2.5;
       this.vel.x += (wx - this.vel.x) * Math.min(1, accel * dt);
       this.vel.z += (wz - this.vel.z) * Math.min(1, accel * dt);
-      const wantJump = this.jumpQueued || (this.keys.has(" ") && this.grounded); // holding Space on the ground keeps bunny-hopping
+      const wantJump = !frozen && this.jumpQueued || (this.keys.has(" ") && this.grounded); // holding Space on the ground keeps bunny-hopping
       this.jumpQueued = false;
       if (wantJump && (this.grounded || this.has("airjump"))) { this.vel.y = JUMP_V * (this.has("bhop") ? 1.45 : 1); this.grounded = false; }
       this.vel.y -= GRAVITY * dt;
@@ -412,26 +607,17 @@ export class Game {
       // Spinbot rotates bullets and the avatar only; camera and WASD keep using the player's own aim.
       const magic = this.has("magicbullets") || W.id === "railgun";
       const eye = this.eye(me);
-      if (this.has("aimbot")) {
-        let best: PState | null = null, bd = Infinity;
-        for (const t of this.targets()) {
-          const head = { x: t.x, y: t.y + 1.58, z: t.z };
-          const d = Math.hypot(head.x - eye.x, head.y - eye.y, head.z - eye.z);
-          if (d < bd && d < W.range && (magic || lineOfSight(eye, head))) { bd = d; best = t; }
-        }
-        if (best) {
-          const dx = best.x - eye.x, dy = best.y + 1.58 - eye.y, dz = best.z - eye.z;
-          this.aimYaw = Math.atan2(-dx, -dz); this.aimPitch = Math.atan2(dy, Math.hypot(dx, dz));
-        }
-      }
-      const shotYaw = this.has("spinbot") ? spinbotYaw(now) : this.aimYaw;
-      const shotPitch = this.aimPitch;
+      let shotYaw = this.has("spinbot") ? spinbotYaw(now) : this.aimYaw;
+      let shotPitch = this.aimPitch;
       const fwd = { x: -Math.sin(shotYaw) * Math.cos(shotPitch), y: Math.sin(shotPitch), z: -Math.cos(shotYaw) * Math.cos(shotPitch) };
       let trig = false;
       if (this.has("triggerbot")) {
         const wallT = magic ? W.range : rayWorld(eye, fwd, W.range);
-        trig = this.targets().some((t) => rayPlayer(eye, fwd, t).t < wallT);
+        trig = this.foes().some((t) => rayPlayer(eye, fwd, t).t < wallT);
       }
+      // Aimbot: leave the camera alone, but a shot fired with an enemy inside the invisible cone goes to his head
+      const snap = this.has("aimbot") ? this.aimbotSnap(eye, this.aimYaw, this.aimPitch, W.range, magic) : null;
+      if (snap) { shotYaw = snap.yaw; shotPitch = snap.pitch; }
 
       // spread: bloom from consecutive shots recovers over time; moving and jumping add on top
       this.bloom = Math.max(0, this.bloom - W.recover * dt);
@@ -445,18 +631,18 @@ export class Game {
       const auto = W.fireMode === "auto";
       const pull = auto ? this.fireDown : this.fireQueued;
       let shoot = false;
-      if (this.cool <= 0 && canShoot) {
+      if (this.cool <= 0 && canShoot && !frozen) {
         if (this.burstLeft > 0) shoot = true; // a started burst finishes by itself
         else if (pull || trig) { shoot = true; if (W.fireMode === "burst") this.burstLeft = W.burstCount; }
       }
       if (shoot) {
         const rapid = this.has("rapidfire") ? 3 : 1;
         this.fireQueued = false;
-        this.fire(me, shotYaw, shotPitch, W.melee ? 0 : this.spread, this.has("magicbullets"));
+        this.fire(me, shotYaw, shotPitch, W.melee || snap ? (snap && W.pellets > 1 ? this.spread * 0.25 : 0) : this.spread, this.has("magicbullets"));
         if (W.fireMode === "burst") { this.burstLeft--; this.cool = this.burstLeft > 0 ? 1 / (W.rate * rapid) : W.burstGap / rapid; }
         else this.cool = 1 / (W.rate * rapid);
         this.bloom = Math.min(W.max, this.bloom + W.bloom);
-        if (!this.has("aimbot")) this.aimPitch = Math.min(1.5, this.aimPitch + W.kick * (1 - this.ads * 0.5));
+        this.aimPitch = Math.min(1.5, this.aimPitch + W.kick * (1 - this.ads * 0.5));
         this.flashT = now;
         if (!W.melee && !this.has("infammo")) { this.ammo--; if (this.ammo <= 0) { this.reloadT = W.reload; this.burstLeft = 0; } }
       } else if (!canShoot) { this.burstLeft = 0; this.fireQueued = false; }
@@ -519,15 +705,6 @@ export class Game {
     const bob = this.grounded ? Math.sin(now / 90) * Math.min(1, Math.hypot(this.vel.x, this.vel.z) / 6) * 0.012 : 0;
     const kick = Math.max(0, 1 - (now - this.flashT) / 80);
     this.view.visible = me.alive && !(W.aim === "scope" && this.ads > 0.85);
-    // laser dot: where the weapon points, shown while aiming down sights
-    if (me.alive && W.aim === "laser" && this.ads > 0.3) {
-      const eyeP = this.eye(me), cp = Math.cos(this.aimPitch);
-      const dir = { x: -Math.sin(this.aimYaw) * cp, y: Math.sin(this.aimPitch), z: -Math.cos(this.aimYaw) * cp };
-      const t = Math.max(0.1, rayWorld(eyeP, dir, W.range) - 0.03);
-      this.laser.position.set(eyeP.x + dir.x * t, eyeP.y + dir.y * t, eyeP.z + dir.z * t);
-      this.laser.scale.setScalar(Math.max(1, t / 12));
-      this.laser.visible = true;
-    } else this.laser.visible = false;
     this.view.position.set(0.22 * (1 - this.ads), -0.2 + 0.1 * this.ads + bob, -0.35 + kick * 0.05);
     this.flash.visible = kick > 0.4;
     // avatars
@@ -548,6 +725,23 @@ export class Game {
       if (age >= 1) { this.scene.remove(t.line); t.line.geometry.dispose(); (t.line.material as THREE.Material).dispose(); return false; }
       (t.line.material as THREE.LineBasicMaterial).opacity = 1 - age; return true;
     });
+    // the planted bomb: a red box that blinks faster as the fuse burns down
+    const rb = this.round?.phase === "planted" ? this.round.bomb : null;
+    if (rb && !this.bombMesh) {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.22, 0.32), new THREE.MeshBasicMaterial({ color: 0x1b1d22 })));
+      g.add(new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff2a2a })).translateY(0.15));
+      this.scene.add(g); this.bombMesh = g;
+    }
+    if (this.bombMesh) {
+      if (!rb) { this.scene.remove(this.bombMesh); this.bombMesh = null; }
+      else {
+        const left = Math.max(0, this.round!.left - (now - this.roundAt) / 1000);
+        this.bombMesh.position.set(rb.x, 0.12, rb.z);
+        const led = this.bombMesh.children[1] as THREE.Mesh;
+        led.visible = Math.sin(now / 1000 * (4 + 24 / (1 + left / 4)) * Math.PI) > 0;
+      }
+    }
     r.render(this.scene, cam);
     this.drawOverlay(now, ts);
   }
@@ -595,17 +789,33 @@ export class Game {
         ctx.strokeStyle = "#000"; ctx.lineWidth = 1.5; ctx.beginPath();
         ctx.moveTo(cx - rad, cy); ctx.lineTo(cx + rad, cy); ctx.moveTo(cx, cy - rad); ctx.lineTo(cx, cy + rad); ctx.stroke();
       }
+      // red dot sight: see-through window with a glowing dot; the normal crosshair steps aside
+      const rd = W.aim === "reddot" ? Math.min(1, Math.max(0, (this.ads - 0.15) / 0.6)) : 0;
+      if (rd > 0) {
+        const R = Math.min(w, h) * 0.16, col = W.dot === "green" ? "41,255,90" : "255,42,42";
+        ctx.save(); ctx.globalAlpha = rd;
+        ctx.strokeStyle = "rgba(8,9,11,0.92)"; ctx.lineWidth = R * 0.16;
+        ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke(); // frame, centre stays clear
+        ctx.strokeStyle = "rgba(160,200,255,0.25)"; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(cx, cy, R * 0.93, 0, Math.PI * 2); ctx.stroke();
+        const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, 14);
+        glow.addColorStop(0, `rgba(${col},0.9)`); glow.addColorStop(0.35, `rgba(${col},0.35)`); glow.addColorStop(1, `rgba(${col},0)`);
+        ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(cx, cy, 14, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = `rgb(${col})`; ctx.beginPath(); ctx.arc(cx, cy, 2.6, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
       // dynamic crosshair: gap matches the real spread cone on screen
       const gap = 3 + Math.tan(this.spread) / Math.tan((cam.fov * Math.PI) / 360) * (h / 2);
       const len = 7;
       ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.shadowColor = "#000"; ctx.shadowBlur = 2;
-      if (!scoped || this.spread > 0.004) {
+      if (rd < 0.5 && (!scoped || this.spread > 0.004)) {
         ctx.beginPath();
         ctx.moveTo(cx - gap - len, cy); ctx.lineTo(cx - gap, cy); ctx.moveTo(cx + gap, cy); ctx.lineTo(cx + gap + len, cy);
         ctx.moveTo(cx, cy - gap - len); ctx.lineTo(cx, cy - gap); ctx.moveTo(cx, cy + gap); ctx.lineTo(cx, cy + gap + len);
         ctx.stroke();
       }
-      ctx.fillStyle = "#fff"; ctx.fillRect(cx - 1, cy - 1, 2, 2); ctx.shadowBlur = 0;
+      if (rd < 0.5) { ctx.fillStyle = "#fff"; ctx.fillRect(cx - 1, cy - 1, 2, 2); }
+      ctx.shadowBlur = 0;
       const ha = now - this.hitT;
       if (ha < 180) {
         ctx.strokeStyle = this.headHit ? "#ff3b6b" : "#fff"; ctx.lineWidth = 2; const s = 6, o = 5;
@@ -626,6 +836,18 @@ export class Game {
     ctx.fillStyle = "rgba(10,12,16,0.75)"; ctx.fillRect(mx, my, mw, mh);
     if (FLOORS) { ctx.fillStyle = "rgba(120,128,138,0.28)"; for (const f of FLOORS) ctx.fillRect(mx + f.x * s, my + f.z * s, f.w * s, f.d * s); }
     ctx.fillStyle = "#59616b"; for (const b of BOXES) ctx.fillRect(mx + b.x * s, my + b.z * s, Math.max(1, b.w * s), Math.max(1, b.d * s));
+    const bc = this.bombCfg();
+    if (bc) {
+      bc.zones.forEach((z, i) => {
+        ctx.fillStyle = "rgba(255,214,10,0.35)"; ctx.fillRect(mx + z.x * s, my + z.z * s, z.w * s, z.d * s);
+        ctx.fillStyle = "#ffd60a"; ctx.font = "bold 11px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(String.fromCharCode(65 + i), mx + (z.x + z.w / 2) * s, my + (z.z + z.d / 2) * s);
+      });
+      const bb = this.round?.phase === "planted" ? this.round.bomb : null;
+      if (bb && Math.floor(now / 300) % 2 === 0) { ctx.fillStyle = "#ff2a2a"; ctx.beginPath(); ctx.arc(mx + bb.x * s, my + bb.z * s, 4, 0, 7); ctx.fill(); }
+      for (const t of ts) if (this.isAlly(t) && t.id !== me.id) { ctx.fillStyle = t.color; ctx.beginPath(); ctx.arc(mx + t.x * s, my + t.z * s, 3, 0, 7); ctx.fill(); }
+      ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
+    }
     if (this.has("radar")) for (const t of ts) { ctx.fillStyle = t.color; ctx.beginPath(); ctx.arc(mx + t.x * s, my + t.z * s, 3, 0, 7); ctx.fill(); }
     if (me.alive) {
       const px = mx + me.x * s, pz = my + me.z * s;
@@ -671,17 +893,33 @@ export class Game {
     this.raf = requestAnimationFrame(this.loop);
   }
 
+  /** What the HUD needs to show about the bomb round, with the clock counted down locally between host updates. */
+  bombUi(): BombUi | null {
+    const r = this.round;
+    if (this.mode !== "bomb" || !r) return this.mode === "bomb" ? { phase: "waiting" as RoundMsg["phase"], left: 0, scores: [0, 0], roundNo: 0, team: this.teamOf(this.me.id), role: null, bombTeam: 0, carrier: false, zone: null, channel: null, planted: null, winner: -1, reason: "", matchOver: false, waiting: true } : null;
+    const team = this.teamOf(this.me.id);
+    const zi = this.myZone();
+    const left = Math.max(0, r.left - (performance.now() - this.roundAt) / 1000);
+    return {
+      phase: r.phase, left, scores: r.scores, roundNo: r.n, team, role: team === null ? null : team === r.bombTeam ? "bomb" : "disarm",
+      bombTeam: r.bombTeam, carrier: r.carrier === this.me.id && this.me.alive, zone: zi >= 0 ? String.fromCharCode(65 + zi) : null,
+      channel: this.channel, planted: r.bomb ? String.fromCharCode(65 + r.bomb.zone) : null,
+      winner: r.winner, reason: r.reason, matchOver: r.matchOver, waiting: r.phase === "waiting",
+    };
+  }
+
   snapshot(): UiSnapshot {
     const players = [this.pub(this.me), ...this.bots.map((b) => this.pub(b)), ...[...this.remotes.values()].map((r) => this.pub(r))];
     const ids = new Set<string>();
     return {
       me: this.pub(this.me), ammo: this.ammo, reloading: this.reloadT > 0,
       deadFor: this.me.alive ? 0 : (performance.now() - this.deadAt) / 1000,
-      players: players.filter((p) => (ids.has(p.id) ? false : (ids.add(p.id), true))).sort((a, b) => b.kills - a.kills),
+      players: players.map((p) => ({ ...p, team: this.teamOf(p.id) })).filter((p) => (ids.has(p.id) ? false : (ids.add(p.id), true))).sort((a, b) => b.kills - a.kills),
       feed: this.feed.filter((f) => performance.now() - f.t < 6000),
       peers: this.isHost ? this.conns.length : this.remotes.size, status: this.status,
       locked: typeof document !== "undefined" && !!this.el && document.pointerLockElement === this.el,
       loadout: this.loadout, slot: this.slot,
+      bomb: this.bombUi(),
     };
   }
 

@@ -59,7 +59,7 @@ export type CheatId =
   | "aimbot" | "triggerbot" | "wallhack" | "esp" | "spinbot" | "speedhack" | "bhop" | "airjump"
   | "rapidfire" | "infammo" | "godmode" | "noclip" | "magicbullets" | "radar" | "nospread";
 export const CHEATS: { id: CheatId; name: string; desc: string }[] = [
-  { id: "aimbot", name: "Aimbot", desc: "Locks your aim onto the closest enemy's head" },
+  { id: "aimbot", name: "Aimbot", desc: "Shots fired with an enemy near your crosshair go to his head (invisible cone, you keep control of the camera)" },
   { id: "triggerbot", name: "Triggerbot", desc: "Fires when your aim or Spinbot's rotating aim crosses someone" },
   { id: "wallhack", name: "Wallhack", desc: "See enemies through walls" },
   { id: "esp", name: "ESP", desc: "Boxes, health, distance and snaplines" },
