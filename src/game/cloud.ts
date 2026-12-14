@@ -7,7 +7,8 @@ import { forgetLocalWeapon, setCloudWeapons, type Weapon } from "./weapons";
 export const CLOUD_URL = "https://nxldzasiqiosdtkafqvn.supabase.co";
 /** The public (anon / publishable) key. It is meant to be in the browser; the database rules are what protect the data. */
 const ENV_KEY = (import.meta as { env?: Record<string, string | undefined> }).env?.["VITE_SUPABASE_PUBLISHABLE_KEY"];
-let CLOUD_KEY: string = ENV_KEY ?? "";
+const PUBLIC_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im54bGR6YXNpcWlvc2R0a2FmcXZuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcyMzg4MDcsImV4cCI6MjExMjgxNDgwN30.8sXsYptSFwDVCqzI18hPS1rdXdicDvxbR-WmOpaUEsc"; // anon key of this project (role "anon"): public by design
+let CLOUD_KEY: string = ENV_KEY ?? PUBLIC_KEY;
 /** Set the key at runtime (used by the tests; the app reads VITE_SUPABASE_PUBLISHABLE_KEY). */
 export const setCloudKey = (k: string) => { CLOUD_KEY = k; };
 
