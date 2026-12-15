@@ -71,7 +71,7 @@ export class Game {
   fireDown = false; fireQueued = false; jumpQueued = false; adsDown = false;
   ads = 0; bloom = 0; spread = 0;
   /** shots fired in a row (it drains while you are not shooting): recoil is weak at the start of a spray and grows with it, whatever is left in the magazine */
-  streak = 0; kickDir = 1;
+  streak = 0;
   slot: WeaponSlot = "secondary"; loadout: Loadout = { ...DEFAULT_LOADOUT };
   ammoBy: Record<WeaponSlot, number> = { primary: 0, secondary: 0, knife: 0 }; burstLeft = 0;
   mode: GameMode = "ffa"; teams = new Map<string, 0 | 1>();
@@ -646,11 +646,10 @@ export class Game {
         else this.cool = 1 / (W.rate * rapid);
         this.bloom = Math.min(W.max, this.bloom + W.bloom);
         if (!this.has("norecoil")) {
-          if (this.streak < 0.5) this.kickDir = Math.random() < 0.5 ? -1 : 1; // each spray drifts to a side
           const m = 0.3 + 0.7 * Math.min(1, this.streak / Math.max(1, W.ramp));
           const ads = 1 - this.ads * 0.5;
           this.aimPitch = Math.min(1.5, this.aimPitch + W.kick * m * ads);
-          this.aimYaw += W.kickH * m * ads * (this.kickDir * 0.7 + (Math.random() - 0.5) * 0.6);
+          this.aimYaw += W.kickH * m * ads * (Math.random() * 2 - 1); // random between -max and +max, so it wanders to both sides
         }
         this.streak += 1;
         this.flashT = now;
