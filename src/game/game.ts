@@ -70,6 +70,8 @@ export class Game {
   keys = new Set<string>();
   fireDown = false; fireQueued = false; jumpQueued = false; adsDown = false;
   ads = 0; bloom = 0; spread = 0;
+  /** shots fired in a row (it drains while you are not shooting): recoil is weak at the start of a spray and grows with it, whatever is left in the magazine */
+  streak = 0; kickDir = 1;
   slot: WeaponSlot = "secondary"; loadout: Loadout = { ...DEFAULT_LOADOUT };
   ammoBy: Record<WeaponSlot, number> = { primary: 0, secondary: 0, knife: 0 }; burstLeft = 0;
   mode: GameMode = "ffa"; teams = new Map<string, 0 | 1>();
@@ -365,7 +367,7 @@ export class Game {
     for (const sl of SLOTS) this.ammoBy[sl] = getWeapon(this.loadout[sl]).mag;
     const weapon = this.loadout[this.slot];
     Object.assign(this.me, { x: p.x, y: 0, z: p.z, hp: 100, alive: true, weapon, cheats });
-    this.vel = { x: 0, y: 0, z: 0 }; this.bloom = 0; this.ads = 0; this.burstLeft = 0; this.fireQueued = false; this.jumpQueued = false;
+    this.vel = { x: 0, y: 0, z: 0 }; this.streak = 0; this.bloom = 0; this.ads = 0; this.burstLeft = 0; this.fireQueued = false; this.jumpQueued = false;
     const z0 = cfg?.zones[0], fx = z0 ? z0.x + z0.w / 2 : MAP_W / 2, fz = z0 ? z0.z + z0.d / 2 : MAP_D / 2; // bomb rounds start facing a zone
     this.aimYaw = Math.atan2(p.x - fx, p.z - fz); this.aimPitch = 0;
     this.channel = null;
@@ -383,7 +385,7 @@ export class Game {
     const id = this.loadout[slot];
     this.me.weapon = id; this.reloadT = 0; this.burstLeft = 0; this.fireQueued = false; this.ads = 0;
     this.cool = 0.35; // draw time
-    this.bloom = 0;
+    this.bloom = 0; this.streak = 0;
     this.buildViewmodel(id);
   }
 
@@ -621,6 +623,7 @@ export class Game {
 
       // spread: bloom from consecutive shots recovers over time; moving and jumping add on top
       this.bloom = Math.max(0, this.bloom - W.recover * dt);
+      this.streak = Math.max(0, this.streak - 3 * dt);
       const hs = Math.hypot(this.vel.x, this.vel.z) / (RUN_SPEED * weaponSpeed(W) || 1);
       this.spread = this.has("nospread") ? 0 : computeSpread(W, { bloom: this.bloom, speedFrac: hs, airborne: !this.grounded, ads: this.ads });
 
@@ -642,7 +645,14 @@ export class Game {
         if (W.fireMode === "burst") { this.burstLeft--; this.cool = this.burstLeft > 0 ? 1 / (W.rate * rapid) : W.burstGap / rapid; }
         else this.cool = 1 / (W.rate * rapid);
         this.bloom = Math.min(W.max, this.bloom + W.bloom);
-        this.aimPitch = Math.min(1.5, this.aimPitch + W.kick * (1 - this.ads * 0.5));
+        if (!this.has("norecoil")) {
+          if (this.streak < 0.5) this.kickDir = Math.random() < 0.5 ? -1 : 1; // each spray drifts to a side
+          const m = 0.3 + 0.7 * Math.min(1, this.streak / Math.max(1, W.ramp));
+          const ads = 1 - this.ads * 0.5;
+          this.aimPitch = Math.min(1.5, this.aimPitch + W.kick * m * ads);
+          this.aimYaw += W.kickH * m * ads * (this.kickDir * 0.7 + (Math.random() - 0.5) * 0.6);
+        }
+        this.streak += 1;
         this.flashT = now;
         if (!W.melee && !this.has("infammo")) { this.ammo--; if (this.ammo <= 0) { this.reloadT = W.reload; this.burstLeft = 0; } }
       } else if (!canShoot) { this.burstLeft = 0; this.fireQueued = false; }

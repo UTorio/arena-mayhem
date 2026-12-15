@@ -87,6 +87,52 @@ describe("Weapon slots", () => {
     expect(mag - g.ammo).toBeLessThanOrEqual(used + 3); // a started burst may finish, no new one begins
   });
 
+  it("recoil is weak at the start of a spray, grows with shots in a row and resets after a pause", () => {
+    const g = spawned({ primary: "smg", secondary: "pistol" });
+    g.has = () => false; // recoil cheats off (spawned() gives nospread only, but keep it explicit)
+    const kicks: number[] = [];
+    let now = 0;
+    g.setFire(true);
+    for (let shot = 0; shot < 12; shot++) {
+      const before = g.aimPitch;
+      g.cool = 0; g.ammo = 35;
+      g.update(1 / 12, now); now += 1000 / 12;
+      kicks.push(g.aimPitch - before);
+    }
+    g.setFire(false);
+    expect(kicks[0]!).toBeLessThan(kicks[9]!); // the first shots kick less than the 10th
+    expect(kicks[0]!).toBeCloseTo(DEFAULT_WEAPONS.smg.kick * 0.3, 5);
+    expect(kicks[11]!).toBeLessThanOrEqual(DEFAULT_WEAPONS.smg.kick + 1e-9);
+    // after a pause the spray starts weak again, whatever the magazine holds
+    for (let i = 0; i < 300; i++) g.update(1 / 60, now += 1000 / 60); // 5 s without shooting
+    g.setFire(true); g.cool = 0; g.ammo = 35;
+    const b = g.aimPitch; g.update(1 / 60, now);
+    expect(g.aimPitch - b).toBeCloseTo(DEFAULT_WEAPONS.smg.kick * 0.3, 5);
+  });
+
+  it("recoil also drifts sideways, and the No recoil cheat removes all of it", () => {
+    const g = spawned({ primary: "smg", secondary: "pistol" });
+    const yaw0 = g.aimYaw;
+    g.setFire(true);
+    let now = 0;
+    for (let i = 0; i < 20; i++) { g.cool = 0; g.ammo = 35; g.update(1 / 12, now); now += 1000 / 12; }
+    expect(Math.abs(g.aimYaw - yaw0)).toBeGreaterThan(0.01);
+    const c = spawned({ primary: "smg", secondary: "pistol" });
+    c.me.cheats = ["nospread", "norecoil"];
+    const cy = c.aimYaw, cp = c.aimPitch;
+    c.setFire(true); now = 0;
+    for (let i = 0; i < 20; i++) { c.cool = 0; c.ammo = 35; c.update(1 / 12, now); now += 1000 / 12; }
+    expect(c.aimPitch).toBe(cp); expect(c.aimYaw).toBe(cy);
+  });
+
+  it("recoil values are editable and saved with the weapon", () => {
+    saveWeapon({ ...WEAPONS.smg!, kick: 0.05, kickH: 0.03, ramp: 4 });
+    expect(WEAPONS.smg!.kickH).toBe(0.03);
+    expect(WEAPONS.smg!.ramp).toBe(4);
+    saveWeapon({ ...WEAPONS.smg!, ramp: 999, kickH: -1 });
+    expect(WEAPONS.smg!.ramp).toBe(40); expect(WEAPONS.smg!.kickH).toBe(0);
+  });
+
   it("knife stabs without using ammo and hurts a close enemy", () => {
     const g = spawned();
     g.switchSlot(3);
@@ -250,7 +296,7 @@ describe("Aimbot cone", () => {
     const { g, bot } = setup(4);
     g.setFire(true); g.update(1 / 60, 0);
     expect(100 - bot.hp).toBe(DEFAULT_WEAPONS.smg.headDmg); // headshot damage
-    expect(g.aimYaw).toBe(0);
+    expect(Math.abs(g.aimYaw)).toBeLessThan(0.01); // only the small first-shot recoil; the camera is not pulled toward the bot (4 degrees = 0.07 rad)
     expect(g.aimPitch).toBeLessThan(0.02); // only normal weapon kick, no lock-on
   });
 

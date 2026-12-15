@@ -57,7 +57,7 @@ export function spinbotYaw(nowMs: number): number {
 
 export type CheatId =
   | "aimbot" | "triggerbot" | "wallhack" | "esp" | "spinbot" | "speedhack" | "bhop" | "airjump"
-  | "rapidfire" | "infammo" | "godmode" | "noclip" | "magicbullets" | "radar" | "nospread";
+  | "rapidfire" | "infammo" | "godmode" | "noclip" | "magicbullets" | "radar" | "nospread" | "norecoil";
 export const CHEATS: { id: CheatId; name: string; desc: string }[] = [
   { id: "aimbot", name: "Aimbot", desc: "Shots fired with an enemy near your crosshair go to his head (invisible cone, you keep control of the camera)" },
   { id: "triggerbot", name: "Triggerbot", desc: "Fires when your aim or Spinbot's rotating aim crosses someone" },
@@ -70,6 +70,7 @@ export const CHEATS: { id: CheatId; name: string; desc: string }[] = [
   { id: "rapidfire", name: "Rapid fire", desc: "Triple fire rate" },
   { id: "infammo", name: "Infinite ammo", desc: "Never reload" },
   { id: "nospread", name: "No spread", desc: "Every bullet goes dead center" },
+  { id: "norecoil", name: "No recoil", desc: "Firing never kicks your aim up or sideways" },
   { id: "magicbullets", name: "Magic bullets", desc: "Bullets pass through walls" },
   { id: "godmode", name: "God mode", desc: "Ignore all incoming damage" },
   { id: "noclip", name: "Noclip", desc: "Walk through walls" },

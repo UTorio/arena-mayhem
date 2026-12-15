@@ -40,6 +40,11 @@ const FIELDS: { title: string; fields: Field[] }[] = [
     { kind: "num", key: "move", label: "Extra spread when moving", min: 0, max: 30, step: 0.05, scale: DEG, unit: "°", show: gun },
     { kind: "num", key: "air", label: "Extra spread when jumping", min: 0, max: 30, step: 0.05, scale: DEG, unit: "°", show: gun },
   ] },
+  { title: "Recoil (camera kick)", fields: [
+    { kind: "num", key: "kick", label: "Vertical recoil per shot", min: 0, max: 11, step: 0.05, scale: DEG, unit: "°", show: gun },
+    { kind: "num", key: "kickH", label: "Horizontal recoil per shot", min: 0, max: 11, step: 0.05, scale: DEG, unit: "°", show: gun },
+    { kind: "num", key: "ramp", label: "Shots in a row until full recoil", min: 1, max: 40, step: 1, show: gun },
+  ] },
   { title: "Aiming and handling", fields: [
     { kind: "sel", key: "aim", label: "Right click", options: Object.entries(AIM_LABEL), show: gun },
     { kind: "sel", key: "dot", label: "Dot colour", options: Object.entries(DOT_LABEL), show: (w) => gun(w) && w.aim === "reddot" },
