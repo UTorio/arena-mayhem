@@ -110,13 +110,16 @@ describe("Weapon slots", () => {
     expect(g.aimPitch - b).toBeCloseTo(DEFAULT_WEAPONS.smg.kick * 0.3, 5);
   });
 
-  it("recoil also drifts sideways, and the No recoil cheat removes all of it", () => {
+  it("recoil goes randomly to both sides, and the No recoil cheat removes all of it", () => {
     const g = spawned({ primary: "smg", secondary: "pistol" });
-    const yaw0 = g.aimYaw;
+    const deltas: number[] = [];
     g.setFire(true);
     let now = 0;
-    for (let i = 0; i < 20; i++) { g.cool = 0; g.ammo = 35; g.update(1 / 12, now); now += 1000 / 12; }
-    expect(Math.abs(g.aimYaw - yaw0)).toBeGreaterThan(0.01);
+    for (let i = 0; i < 40; i++) { const y = g.aimYaw; g.cool = 0; g.ammo = 35; g.update(1 / 12, now); now += 1000 / 12; deltas.push(g.aimYaw - y); }
+    const max = DEFAULT_WEAPONS.smg.kickH;
+    expect(deltas.every((d) => Math.abs(d) <= max + 1e-9)).toBe(true); // never beyond -max..+max
+    expect(deltas.some((d) => d > 0)).toBe(true); // and it goes to both sides
+    expect(deltas.some((d) => d < 0)).toBe(true);
     const c = spawned({ primary: "smg", secondary: "pistol" });
     c.me.cheats = ["nospread", "norecoil"];
     const cy = c.aimYaw, cp = c.aimPitch;
