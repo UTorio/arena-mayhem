@@ -4,7 +4,7 @@ import { SPINBOT_SPIN_SPEED, type CheatId } from "@/game/engine";
 
 const FACE_BACKWARD_MS = (Math.PI / SPINBOT_SPIN_SPEED) * 1000;
 
-function gameWithBot(cheats: CheatId[] = ["spinbot", "nospread"]) {
+function gameWithBot(cheats: CheatId[] = ["spinbot", "nospread", "norecoil"]) {
   const game = new Game("Tester");
   game.spawn("pistol", cheats);
   Object.assign(game.me, { x: 30, y: 0, z: 10, hp: 100, alive: true });
